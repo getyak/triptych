@@ -124,24 +124,49 @@ public actor ImportStore {
 
     /// Only the containing app consumes rolls. iOS runs one such process even
     /// with several scenes. A new launch may reclaim a previous process's lease.
-    /// A UUID token additionally fences stale callbacks from this very launch.
+    private static let available = "(state='queued' OR (state='claimed' AND owner<>?))"
+
+    /// A snapshot, ordered by insertion. Claiming rechecks eligibility atomically.
+    @available(iOSApplicationExtension, unavailable)
+    public func pending() throws -> [UUID] {
+        try Task.checkCancellation()
+        let db = try ImportLedger(directory: directory())
+        return try db.run("SELECT id FROM rolls WHERE \(Self.available) ORDER BY rowid", [process.uuidString])
+            .compactMap { row in
+                guard let id = UUID(uuidString: row[0]), id.uuidString == row[0] else { return nil }
+                return id
+            }
+    }
+
     @available(iOSApplicationExtension, unavailable)
     public func claim() throws -> ImportedRoll? {
+        try claim(matching: nil)
+    }
+
+    /// Never fall back to a different draft if this selection is no longer available.
+    @available(iOSApplicationExtension, unavailable)
+    public func claim(id: UUID) throws -> ImportedRoll? {
+        try claim(matching: id)
+    }
+
+    private func claim(matching target: UUID?) throws -> ImportedRoll? {
         let root = try directory()
         let db = try ImportLedger(directory: root)
         try clean(root, db)
         let token = UUID()
+        var parameters = [process.uuidString, token.uuidString, process.uuidString]
+        if let target { parameters.append(target.uuidString) }
         try Task.checkCancellation()
         guard let row = try db.run("""
             UPDATE rolls SET state='claimed', owner=?, token=?
             WHERE rowid=(SELECT rowid FROM rolls
-              WHERE state='queued' OR (state='claimed' AND owner<>?)
+              WHERE \(Self.available) \(target == nil ? "" : "AND id=?")
               ORDER BY rowid LIMIT 1)
             RETURNING id, manifest
-            """, [process.uuidString, token.uuidString, process.uuidString]).first else { return nil }
+            """, parameters).first else { return nil }
         // A broken manifest remains on disk and is skipped for this launch. Never
         // silently replace, partially consume or erase a committed batch.
-        guard let id = UUID(uuidString: row[0]),
+        guard let id = UUID(uuidString: row[0]), id.uuidString == row[0],
               let manifest = try? JSONDecoder().decode(Manifest.self, from: Data(row[1].utf8)),
               manifest.version == 1 else { throw IntakeError.incomplete }
         let (pairs, sizes) = try Self.verify(manifest.frames, in: root.appending(path: id.uuidString))

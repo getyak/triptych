@@ -127,3 +127,63 @@ private let intake = (0..<3).map { IntakeFrame(identifier: "mock-\($0)", stillTy
         try await store.release(next, discard: true)
     }
 }
+
+@Test func switchRollsWithoutDiscardingTheCurrentDraft() async throws {
+    try await withInbox { root in
+        let inbox = ImportStore(root: root)
+        let peer = ImportStore(root: root)
+        let first = try await populate(inbox)
+        try await inbox.commit(first, frames: intake)
+        let a = try #require(try await inbox.claim())
+        let second = try await populate(inbox)
+        let third = try await populate(inbox)
+        let staging = try await populate(inbox)
+        let bID = try #require(UUID(uuidString: second.lastPathComponent))
+        let cID = try #require(UUID(uuidString: third.lastPathComponent))
+        let stagingID = try #require(UUID(uuidString: staging.lastPathComponent))
+        try await inbox.commit(third, frames: intake)
+        try await inbox.commit(second, frames: intake)
+        #expect(try await peer.pending() == [bID, cID])
+        #expect(try await peer.claim(id: a.id) == nil)
+        #expect(try await peer.claim(id: stagingID) == nil)
+        #expect(try await peer.claim(id: UUID()) == nil)
+
+        try await inbox.release(a, discard: false)
+        #expect(try await peer.pending() == [a.id, bID, cID])
+        async let one = inbox.claim(id: cID)
+        async let two = peer.claim(id: cID)
+        let selected = try await [one, two].compactMap { $0 }
+        #expect(selected.map(\.id) == [cID])
+        #expect(try await inbox.pending() == [a.id, bID])
+        let restored = try #require(try await inbox.claim(id: a.id))
+        #expect(restored.pairs[0].movie == a.pairs[0].movie)
+        await #expect(throws: IntakeError.lostLease) {
+            try await inbox.release(a, discard: true)
+        }
+        #expect(try await peer.claim()?.id == bID)
+        #expect(try await peer.pending().isEmpty)
+    }
+}
+
+@Test func targetPriorLaunchAndIgnoreMalformedIDs() async throws {
+    try await withInbox { root in
+        let previous = ImportStore(root: root, process: UUID())
+        let batch = try await populate(previous)
+        try await previous.commit(batch, frames: intake)
+        let stale = try #require(try await previous.claim())
+        let current = ImportStore(root: root)
+        try ImportLedger(directory: root).run("""
+            INSERT INTO rolls(id,state,manifest) VALUES ('../invalid','queued','{}')
+            """)
+        #expect(try await current.pending() == [stale.id])
+        let recovered = try #require(try await current.claim(id: stale.id))
+        #expect(recovered.id == stale.id)
+        #expect(try await current.pending().isEmpty)
+        await #expect(throws: IntakeError.lostLease) {
+            try await previous.release(stale, discard: true)
+        }
+        try await current.release(recovered, discard: true)
+        #expect(try await current.claim(id: stale.id) == nil)
+        await #expect(throws: IntakeError.incomplete) { try await current.claim() }
+    }
+}

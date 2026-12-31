@@ -1,6 +1,4 @@
 import DesignSystem
-import MediaEngine
-import PhotosUI
 import SwiftUI
 
 struct LiveImportPicker: View {
@@ -24,35 +22,5 @@ struct LiveImportPicker: View {
             }
         }
         .interactiveDismissDisabled(!selection.isEmpty)
-    }
-}
-
-private struct SystemPicker: UIViewControllerRepresentable {
-    let selected: @MainActor ([NSItemProvider]) -> Void
-
-    func makeUIViewController(context: Context) -> PHPickerViewController {
-        var configuration = PHPickerConfiguration()
-        configuration.filter = .livePhotos
-        configuration.selection = .ordered
-        configuration.selectionLimit = Journey.size.upperBound
-        configuration.preferredAssetRepresentationMode = .current
-        let picker = PHPickerViewController(configuration: configuration)
-        picker.delegate = context.coordinator
-        return picker
-    }
-
-    func updateUIViewController(_ uiViewController: PHPickerViewController, context: Context) {}
-
-    func makeCoordinator() -> Coordinator { Coordinator(selected: selected) }
-
-    @MainActor
-    final class Coordinator: NSObject, PHPickerViewControllerDelegate {
-        let selected: @MainActor ([NSItemProvider]) -> Void
-
-        init(selected: @escaping @MainActor ([NSItemProvider]) -> Void) { self.selected = selected }
-
-        func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
-            selected(results.map(\.itemProvider))
-        }
     }
 }

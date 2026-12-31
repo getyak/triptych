@@ -7,6 +7,7 @@ import SwiftUI
 struct Receipt: View {
     let room: Room
     let edit: PrintEdit
+    let save: () -> Void
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -49,9 +50,16 @@ struct Receipt: View {
                 }
                 Text(edit.layout == .best ? "时间从原片动态开始算起。" : "由多个真实时刻合成。时间从每段原片的动态开始算起。")
                     .font(.footnote)
-                Button("收好小票") { dismiss() }
-                    .font(.headline).frame(maxWidth: .infinity, minHeight: 48)
-                    .foregroundStyle(.white).background(Darkroom.canvas, in: Capsule())
+                if !room.saved && !room.pending {
+                    Button(action: save) {
+                        Label("保存实况到照片", systemImage: "square.and.arrow.down")
+                            .font(.headline).frame(maxWidth: .infinity, minHeight: 48)
+                            .foregroundStyle(.white).background(Darkroom.canvas, in: Capsule())
+                    }.disabled(room.live == nil || room.saving || room.closing)
+                }
+                Button { dismiss() } label: {
+                    Text("收好小票").font(.body.weight(.medium)).frame(maxWidth: .infinity, minHeight: 44)
+                }.buttonStyle(.plain)
             }
             .padding(24)
             .background(Darkroom.paper)

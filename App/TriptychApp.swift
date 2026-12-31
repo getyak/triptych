@@ -49,7 +49,7 @@ struct DarkroomView: View {
         .sheet(isPresented: $room.picker) {
             LiveImportPicker(completion: room.picked).preferredColorScheme(.dark).roomPrivacy()
         }
-        .alert("今日旅程", isPresented: Binding(get: { room.alert != nil }, set: { if !$0 { room.alert = nil } })) {
+        .alert("液态暗房", isPresented: Binding(get: { room.alert != nil }, set: { if !$0 { room.alert = nil } })) {
             if room.offerSettings, let url = URL(string: UIApplication.openSettingsURLString) {
                 Button("打开设置") { openURL(url) }
             }

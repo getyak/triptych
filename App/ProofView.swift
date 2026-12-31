@@ -43,6 +43,7 @@ struct ProofView: View {
     @Environment(\.scenePhase) private var phase
     @State private var receipt = false
     @State private var sharing = false
+    @State private var saveFromReceipt = false
     @State private var touch = 0
     @State private var drag: CGFloat = 0
     @State private var entered = false
@@ -103,8 +104,11 @@ struct ProofView: View {
         .sheet(isPresented: $sharing) {
             if let photo = room.live { SharePrint(photo: photo).roomPrivacy() }
         }
-        .sheet(isPresented: $receipt) {
-            Receipt(room: room, edit: edit).roomPrivacy().presentationDetents([.medium, .large])
+        .sheet(isPresented: $receipt, onDismiss: {
+            if saveFromReceipt { saveFromReceipt = false; room.save() }
+        }) {
+            Receipt(room: room, edit: edit) { saveFromReceipt = true; receipt = false }
+                .roomPrivacy().presentationDetents([.large]).presentationDragIndicator(.visible)
         }
         .sheet(isPresented: Binding(get: { room.adjusting != nil }, set: { if !$0 { room.adjusting = nil } })) {
             if let slot = room.adjusting {
@@ -192,7 +196,7 @@ struct ProofView: View {
     private func gesture(width: CGFloat, scale: CGFloat) -> some Gesture {
         let hold = LongPressGesture(minimumDuration: 0.28, maximumDistance: 12)
             .onEnded { _ in
-                if controls && room.live != nil { pressing = true; room.playing = true }
+                if room.live != nil { pressing = true; room.playing = true }
                 else { room.focused = false }
             }
         let swipe = DragGesture(minimumDistance: 12)
@@ -237,41 +241,56 @@ struct ProofView: View {
                 Text(message).font(.callout).multilineTextAlignment(.center)
                 Button("重试") { room.resume() }.buttonStyle(.glass)
             }
-            HStack {
-                if type.isAccessibilitySize {
-                    Menu(edit.layout.title) { layoutChoices }
-                } else {
-                    Text(edit.layout.title).font(.headline)
-                }
-                Spacer(minLength: 4)
-                if room.draft?.session.canUndo == true {
-                    Button { room.change { $0.undo() } } label: { Image(systemName: "arrow.uturn.backward").target() }
-                        .accessibilityLabel("撤销")
-                }
-                Menu {
-                    ForEach(edit.indices.indices, id: \.self) { i in
-                        Button("第 \(i + 1) 格") { room.playing = false; room.adjusting = i }
-                    }
-                } label: { Image(systemName: "timeline.selection").target() }
-                .accessibilityLabel("微调关键帧")
-                if !voiceOver && !switchControl && !type.isAccessibilitySize {
-                    Button { room.focused = true } label: { Image(systemName: "viewfinder").target() }
-                        .accessibilityLabel("专注看图")
-                }
-            }.buttonStyle(.plain).disabled(!interactive)
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 10) {
-                    if !type.isAccessibilitySize { layouts }
-                    rail.frame(minWidth: 96)
+                HStack(spacing: 6) {
+                    editingTools
                     save
-                }.fixedSize(horizontal: type.isAccessibilitySize, vertical: false)
+                }
                 VStack(spacing: 8) {
-                    rail
-                    HStack { if !type.isAccessibilitySize { layouts }; Spacer(); save }
+                    editingTools
+                    save
+                }
+            }
+            if type.isAccessibilitySize {
+                rail
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        layouts
+                        rail.frame(minWidth: 130)
+                    }
+                    VStack(spacing: 8) { layouts; rail }
                 }
             }
         }
         .padding(.horizontal, 16).padding(.bottom, 10)
+    }
+
+    @ViewBuilder private var editingTools: some View {
+        HStack(spacing: 4) {
+            if type.isAccessibilitySize {
+                Menu(edit.layout.title) { layoutChoices }
+            } else {
+                Text(edit.layout.title).font(.headline).fixedSize()
+            }
+            Spacer(minLength: 2)
+            if room.draft?.session.canUndo == true {
+                Button { room.change { $0.undo() } } label: {
+                    Label("撤销", systemImage: "arrow.uturn.backward")
+                        .labelStyle(.titleAndIcon).font(.subheadline.weight(.medium)).target()
+                }.accessibilityIdentifier("proof.undo")
+            }
+            Menu {
+                ForEach(edit.indices.indices, id: \.self) { i in
+                    Button("第 \(i + 1) 格") { room.playing = false; room.adjusting = i }
+                }
+            } label: { Image(systemName: "timeline.selection").target() }
+            .accessibilityLabel("微调关键帧")
+            if !voiceOver && !switchControl && !type.isAccessibilitySize {
+                Button { room.focused = true } label: { Image(systemName: "viewfinder").target() }
+                    .accessibilityLabel("专注看图")
+            }
+        }.buttonStyle(.plain).disabled(!interactive)
     }
 
     private var layoutChoices: some View {
@@ -306,13 +325,14 @@ struct ProofView: View {
             else { room.save() }
         } label: {
             if room.saving {
-                ProgressView().tint(.black).target()
+                ProgressView().tint(.black).frame(minWidth: 52, minHeight: 32)
             } else {
-                Image(systemName: room.saved ? "square.and.arrow.up" : "square.and.arrow.down")
-                    .font(.headline).target()
+                Label(room.saved ? "分享" : "保存", systemImage: room.saved ? "square.and.arrow.up" : "square.and.arrow.down")
+                    .labelStyle(.titleAndIcon).font(.subheadline.bold()).fixedSize()
+                    .frame(minWidth: 52, minHeight: 32)
             }
         }
-        .buttonStyle(.glassProminent).buttonBorderShape(.circle)
+        .buttonStyle(.glassProminent).buttonBorderShape(.capsule).frame(minHeight: 44)
         .tint(room.saved ? Darkroom.paper : Darkroom.amber)
         .foregroundStyle(.black)
         .disabled(room.saving || room.live == nil || !interactive)
@@ -337,11 +357,15 @@ private struct LayoutMark: Shape {
 private struct MoodRail: View {
     let mood: Mood
     let select: (Mood) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var index: Int { Mood.allCases.firstIndex(of: mood) ?? 0 }
 
     var body: some View {
         VStack(spacing: 2) {
-            Text(mood.title).font(.caption.weight(.medium)).lineLimit(1)
+            HStack(spacing: 6) {
+                Text(mood.title).font(.caption.weight(.medium))
+                Text("\(index + 1)/5").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+            }.lineLimit(1)
             GeometryReader { box in
                 ZStack {
                     ForEach(0..<17) { i in
@@ -351,6 +375,7 @@ private struct MoodRail: View {
                     }
                     Capsule().fill(Darkroom.amber).frame(width: 5, height: 17)
                         .position(x: box.size.width * CGFloat(index) / 4, y: 9)
+                        .animation(reduceMotion ? nil : .snappy(duration: 0.16), value: index)
                 }
             }.frame(height: 18)
         }
@@ -365,7 +390,7 @@ private struct MoodRail: View {
             }
         }
         .accessibilityElement(children: .ignore).accessibilityLabel("氛围")
-        .accessibilityValue(mood.title)
+        .accessibilityValue("\(mood.title)，第 \(index + 1) 档，共五档")
         .accessibilityAdjustableAction { direction in
             let step = direction == .increment ? 1 : -1
             select(Mood.allCases[min(4, max(0, index + step))])

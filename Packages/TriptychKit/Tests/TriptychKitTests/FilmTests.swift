@@ -43,6 +43,19 @@ struct FilmTests {
         #expect(deviation > 1 && deviation < 36)
     }
 
+    @Test func attentionRetainsAFlowerNearTheTopWithoutIntroducingBorders() throws {
+        let source = CGRect(x: 0, y: 0, width: 540, height: 960)
+        let slot = CGRect(x: 8, y: 8, width: 522, height: 622)
+        let flower = CGRect(x: 0.12, y: 0.02, width: 0.83, height: 0.63)
+        let transform = try PrintGeometry.placement(source: source, slot: slot, protectedArea: nil, focalArea: flower)
+        let interest = CGRect(x: 64.8, y: 336, width: 448.2, height: 604.8)
+        #expect(slot.contains(interest.applying(transform)))
+        #expect(source.applying(transform).insetBy(dx: -0.001, dy: -0.001).contains(slot))
+        let edge = CGRect(x: 0, y: 0.7, width: 1, height: 0.3)
+        let protected = try PrintGeometry.placement(source: source, slot: slot, protectedArea: edge, focalArea: flower)
+        #expect(slot.contains(CGRect(x: 0, y: 0, width: 540, height: 288).applying(protected)))
+    }
+
     @Test func portraitCanUseASafeIntermediateZoomWithoutClipping() throws {
         let source = CGRect(x: 0, y: 0, width: 540, height: 960)
         let slot = CGRect(x: 0, y: 0, width: 1080, height: 636)

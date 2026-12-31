@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import MediaEngine
+import Vision
 
 public enum DirectionFailure: Error {
     case coolingDown, timedOut
@@ -84,6 +85,7 @@ public actor LocalDirector {
         var portrait = false
         var previous: FrameFeatures?
         var winner: Candidate?
+        var selectedFrame: CGImage?
         for ticks in times.sorted() {
             try Self.check(deadline)
             let target = range.start + CMTime(value: ticks, timescale: scale)
@@ -104,13 +106,27 @@ public actor LocalDirector {
                 shot: shot, features: features, subjects: subjects, previous: previous,
                 pts: pts, margin: margin, preferred: preferred
             )
-            if score.isPreferred(over: winner) { winner = score }
+            if score.isPreferred(over: winner) {
+                winner = score
+                selectedFrame = frame.image
+            }
         }
         guard let winner else { throw ImportFailure.unavailable }
+        // One extra request per selected non-human shot. Attention guides
+        // placement inside the available crop only, never replaces a person.
+        var focalArea: CGRect?
+        if union.isNull, let selectedFrame {
+            let attention = try? await GenerateAttentionBasedSaliencyImageRequest().perform(on: selectedFrame)
+            try Self.check(deadline)
+            if let strongest = attention?.salientObjects.first, strongest.confidence >= 0.4 {
+                let area = strongest.boundingBox.verticallyFlipped().cgRect.intersection(SubjectProtection.canvas)
+                if !area.isEmpty && area.width * area.height >= 0.035 { focalArea = area }
+            }
+        }
         return Moment(peak: winner.pts, duration: length, cover: cover,
                       protectedArea: union.isNull ? nil : union, hasAudio: hasAudio,
                       score: winner.score, prefersPortrait: portrait && !union.isNull && union.height > 0.5,
-                      people: winner.people, brightness: winner.brightness,
+                      focalArea: focalArea, people: winner.people, brightness: winner.brightness,
                       fingerprint: winner.fingerprint)
     }
 

@@ -16,8 +16,11 @@ public struct Exposure: Sendable {
     public let protectedArea: CGRect?
 
     public let prefersPortrait: Bool
+    public let focalArea: CGRect?
 
-    public init(pair: LivePair, peak: Double, protectedArea: CGRect?, prefersPortrait: Bool = false) {
+    public init(pair: LivePair, peak: Double, protectedArea: CGRect?, prefersPortrait: Bool = false,
+                focalArea: CGRect? = nil) {
+        self.focalArea = focalArea
         self.prefersPortrait = prefersPortrait
         self.pair = pair
         self.peak = peak
@@ -106,7 +109,8 @@ public enum PrintGeometry {
 
     /// Core Image source and slot have bottom-left origins. A single transform
     /// must work across the whole shot. Fall back to fit for wide groups.
-    static func placement(source: CGRect, slot: CGRect, protectedArea: CGRect?) throws -> CGAffineTransform {
+    static func placement(source: CGRect, slot: CGRect, protectedArea: CGRect?,
+                          focalArea: CGRect? = nil) throws -> CGAffineTransform {
         guard !source.isEmpty, !source.isInfinite, !slot.isEmpty else { throw FilmError.invalidFrame }
         let sx = slot.width / source.width, sy = slot.height / source.height
         var scale = max(sx, sy)
@@ -141,6 +145,23 @@ public enum PrintGeometry {
             }
             dx = offset(source.minX, source.width, box.minX, box.maxX, slot.minX, slot.maxX)
             dy = offset(source.minY, source.height, box.minY, box.maxY, slot.minY, slot.maxY)
+        } else if let area = focalArea, !area.isEmpty, CGRect(x: 0, y: 0, width: 1, height: 1).contains(area) {
+            // Keep the attention region visible with breathing room if possible.
+            // When it is too large, favour its midpoint without leaving a matte.
+            func align(_ origin: CGFloat, _ length: CGFloat, _ low: CGFloat, _ high: CGFloat,
+                       _ start: CGFloat, _ end: CGFloat) -> CGFloat {
+                let scaled = length * scale
+                let left = (origin + low * length) * scale
+                let right = (origin + high * length) * scale
+                let margin = (end - start) * 0.04
+                let minimum = start + margin - left, maximum = end - margin - right
+                let center = (start + end - scaled) / 2 - origin * scale
+                let candidate = minimum <= maximum ? min(max(center, minimum), maximum)
+                    : (start + end - left - right) / 2
+                return min(start - origin * scale, max(end - scaled - origin * scale, candidate))
+            }
+            dx = align(source.minX, source.width, area.minX, area.maxX, slot.minX, slot.maxX)
+            dy = align(source.minY, source.height, 1 - area.maxY, 1 - area.minY, slot.minY, slot.maxY)
         }
         return CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: dx, ty: dy)
     }

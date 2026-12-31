@@ -36,7 +36,8 @@ final class FilmLab {
             let slot = CGRect(x: box.minX, y: canvas.height - box.maxY, width: box.width, height: box.height)
             let source = sources[index]
             let mapping = try PrintGeometry.placement(source: source.extent, slot: slot,
-                                                       protectedArea: exposures[index].protectedArea)
+                                                       protectedArea: exposures[index].protectedArea,
+                                                       focalArea: exposures[index].focalArea)
             let bounds = source.extent.applying(mapping).intersection(slot)
             let crop = source.clampedToExtent().transformed(by: mapping).cropped(to: bounds)
             let layer = grade(crop, mood: mood, glow: halo, scale: scale).cropped(to: bounds)

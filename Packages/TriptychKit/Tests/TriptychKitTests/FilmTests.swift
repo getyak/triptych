@@ -1,0 +1,209 @@
+import AVFoundation
+import CoreImage
+import Foundation
+import MediaEngine
+import Testing
+@testable import FilmRenderer
+
+struct FilmTests {
+    @Test func templatesStayInsideEvenPixelBoundaries() {
+        let page = CGRect(x: 0, y: 0, width: 1080, height: 1920)
+        for layout in PrintLayout.allCases {
+            for count in 0...7 {
+                let frames = PrintGeometry.frames(layout, count: count)
+                #expect(frames.count == (layout.slots.contains(count) ? count : 0))
+                for (i, frame) in frames.enumerated() {
+                    #expect(page.contains(frame))
+                    #expect(!frames.prefix(i).contains { $0.intersects(frame) })
+                    for edge in [frame.minX, frame.maxX, frame.minY, frame.maxY] {
+                        #expect(edge.truncatingRemainder(dividingBy: 2) == 0)
+                    }
+                }
+            }
+        }
+        #expect(PrintGeometry.frames(.hero, count: 3).first?.height == 1150)
+        #expect(PrintGeometry.frames(.contact, count: 5).last?.width == 1064)
+    }
+
+    @Test func alignsUsingActualFramesAndNeverExtrapolates() throws {
+        let window = try FrameWindow(lengths: [180_000, 168_000, 180_000], peaks: [90_000, 75_600, 126_000])
+        #expect(window.count == 64)
+        #expect(window.cover == 37)
+        #expect(window.starts == [16_000, 1_600, 52_000])
+        #expect(throws: FilmError.unsupportedTiming) {
+            try FrameWindow(lengths: [180_000, 180_000], peaks: [10_000, 170_000])
+        }
+        #expect(throws: FilmError.unsupportedTiming) {
+            try FrameWindow(lengths: [107_999], peaks: [54_000])
+        }
+    }
+
+    @Test func protectsBothEdgesOfGroupPortrait() throws {
+        let source = CGRect(x: 0, y: 0, width: 1600, height: 900)
+        let slot = CGRect(x: 0, y: 0, width: 1080, height: 1920)
+        let group = CGRect(x: 0.05, y: 0.3, width: 0.9, height: 0.3)
+        let fit = try PrintGeometry.placement(source: source, slot: slot, protectedArea: group)
+        #expect(slot.contains(source.applying(fit)))
+        let right = CGRect(x: 0.82, y: 0.3, width: 0.1, height: 0.2)
+        let crop = try PrintGeometry.placement(source: source, slot: slot, protectedArea: right)
+        #expect(source.applying(crop).width > slot.width)
+        #expect(slot.contains(CGRect(x: 1312, y: 450, width: 160, height: 180).applying(crop)))
+    }
+}
+
+extension FilmTests {
+    /// Fresh synthetic material only. The 16-bit mono impulse and colour
+    /// transition are at t=1.5 s in the original three-second clip.
+    private func fixture(in directory: URL) async throws -> Exposure {
+        let url = directory.appending(path: "source.mov")
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 192, AVVideoHeightKey: 108
+        ])
+        input.transform = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 108, ty: 0)
+        let attributes = CVPixelBufferCreationAttributes(pixelFormatType: .init(rawValue: kCVPixelFormatType_32BGRA),
+                                                        size: .init(width: 192, height: 108))
+        let frames = writer.inputPixelBufferReceiver(for: input, pixelBufferAttributes: attributes)
+        let format = try #require(AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 48_000,
+                                               channels: 1, interleaved: true))
+        let audio = writer.inputReceiver(for: AVAssetWriterInput(mediaType: .audio, outputSettings: format.settings))
+        try writer.start()
+        writer.startSession(atSourceTime: .zero)
+        defer { if writer.status == .writing { writer.cancelWriting() } }
+        let context = CIContext()
+        func picture(_ color: CIColor) throws -> CVReadOnlyPixelBuffer {
+            let buffer = try CVMutablePixelBuffer(attributes)
+            let base = CIImage(color: color).cropped(to: CGRect(x: 0, y: 0, width: 192, height: 108))
+            let edge = CIImage(color: .blue).cropped(to: CGRect(x: 0, y: 0, width: 48, height: 108))
+            buffer.withUnsafeBuffer { context.render(edge.composited(over: base), to: $0) }
+            return CVReadOnlyPixelBuffer(buffer)
+        }
+        let red = try picture(.red), green = try picture(.green)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+        var frame = 0, packet = 0
+        // The compressor can require several input frames before the muxer
+        // accepts the next audio packet. Feed the two tracks independently.
+        while frame < 90 || packet < 90 {
+            try Task.checkCancellation()
+            guard .now < deadline else { throw FilmError.timedOut }
+            let previous = frame + packet
+            if frame < 90, try frames.appendImmediately(frame < 45 ? red : green, with: .frame(frame)) {
+                frame += 1
+                if frame == 90 { frames.finish() }
+            }
+            if packet < 90 {
+                var samples = Data(count: 3200)
+                if packet == 45 { samples[1] = 120 }
+                let data = CMReadySampleBuffer(dataBuffer: CMReadOnlyDataBlockBuffer(samples),
+                                              formatDescription: format.formatDescription,
+                                              sampleProperties: .init(sampleCount: 1600, sizes: .uniform(2),
+                                                  timings: .sequential(presentationTimeOfFirstSample: .frame(packet),
+                                                                       uniformDuration: CMTime(value: 1, timescale: 48_000))))
+                if try audio.appendImmediately(CMReadySampleBuffer(data)) {
+                    packet += 1
+                    if packet == 90 { audio.finish() }
+                }
+            }
+            if previous == frame + packet { try await Task.sleep(for: .milliseconds(2)) }
+        }
+        writer.endSession(atSourceTime: .frame(90))
+        await writer.finishWriting()
+        try #require(writer.status == .completed)
+        let pair = try LivePair(still: directory.appending(path: "unused.jpg"), movie: url, identifier: "fixture")
+        return Exposure(pair: pair, peak: 1.5, protectedArea: nil)
+    }
+
+    private func checkClap(in pair: LivePair) async throws {
+        let asset = AVURLAsset(url: pair.movie)
+        let tracks = try await asset.loadTracks(withMediaType: .audio)
+        let track = try #require(tracks.first)
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsNonInterleaved: false, AVLinearPCMIsBigEndianKey: false
+        ])
+        let provider = reader.outputProvider(for: output)
+        try reader.start()
+        var loudest = 0
+        var peak = CMTime.invalid
+        while let sample = try await provider.next() {
+            guard case .dataBuffer(let data) = sample.content else { continue }
+            let bytes = Data(data)
+            for index in stride(from: 0, to: bytes.count - 1, by: 2) {
+                let value = UInt16(bytes[index]) | UInt16(bytes[index + 1]) << 8
+                let size = abs(Int(Int16(bitPattern: value)))
+                if size > loudest {
+                    loudest = size
+                    peak = sample.presentationTimeStamp + CMTime(value: Int64(index / 2), timescale: 48_000)
+                }
+            }
+        }
+        #expect(loudest > 1_000)
+        #expect(abs(peak.seconds - 1.2) <= 1 / 30.0)
+    }
+
+    private func checkPicture(in pair: LivePair) async throws {
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: pair.movie))
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        let context = CIContext()
+        func pixel(_ image: CIImage, y: CGFloat) -> [UInt8] {
+            var channels = [UInt8](repeating: 0, count: 4)
+            context.render(image, toBitmap: &channels, rowBytes: 4,
+                           bounds: CGRect(x: 540, y: y, width: 1, height: 1),
+                           format: .RGBA8, colorSpace: FilmLab.paper)
+            return channels
+        }
+        let before = try await generator.image(at: .frame(35)).image
+        let red = pixel(CIImage(cgImage: before), y: 960)
+        #expect(red[0] > red[1])
+        let frame = try await generator.image(at: .frame(36)).image
+        let still = try #require(CIImage(contentsOf: pair.still))
+        for image in [CIImage(cgImage: frame), still] {
+            let green = pixel(image, y: 960)
+            let blue = pixel(image, y: 1700)
+            #expect(green[1] > green[0])
+            #expect(blue[2] > blue[1])
+        }
+    }
+
+    @Test func encodedPairCarriesOnlySelectedSoundAndCorrectMarker() async throws {
+        let root = ProcessInfo.processInfo.environment["DEV_ARTIFACT_DIR"].map {
+            URL(fileURLWithPath: $0, isDirectory: true)
+        } ?? FileManager.default.temporaryDirectory
+        let directory = root.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = try await fixture(in: directory)
+        let renderer = DarkroomRenderer()
+        for mood in Mood.allCases {
+            let preview = try await renderer.preview(layout: .best, exposures: [source], mood: mood)
+            #expect(preview.width == 540)
+            #expect(preview.height == 960)
+        }
+        let pair = try await renderer.render(layout: .best, exposures: [source], mood: .analog,
+                                             audioIndex: 0, directory: directory) { _ in }
+        #expect(pair.identifier != source.pair.identifier)
+        try await LiveMetadata.verify(pair, cover: .frame(36), duration: .frame(72), sound: true)
+        try await checkClap(in: pair)
+        try await checkPicture(in: pair)
+        let invalid = try LivePair(still: pair.still, movie: pair.movie, identifier: "different")
+        await #expect(throws: FilmError.invalidPair) {
+            try await LiveMetadata.verify(invalid, cover: .frame(36), duration: .frame(72), sound: true)
+        }
+        await #expect(throws: FilmError.invalidPair) {
+            try await LiveMetadata.verify(pair, cover: .frame(35), duration: .frame(72), sound: true)
+        }
+        let silent = try await renderer.render(layout: .triptych, exposures: [source, source, source],
+                                               mood: .automatic, audioIndex: nil, directory: directory) { _ in }
+        #expect(silent.identifier != pair.identifier)
+        try await LiveMetadata.verify(silent, cover: .frame(36), duration: .frame(72), sound: false)
+        let mutedSource = Exposure(pair: silent, peak: 1.2, protectedArea: nil)
+        let before = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        await #expect(throws: FilmError.missingAudio) {
+            try await renderer.render(layout: .best, exposures: [mutedSource], mood: .automatic,
+                                      audioIndex: 0, directory: directory) { _ in }
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted() == before.sorted())
+    }
+}

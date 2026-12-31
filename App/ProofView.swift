@@ -116,12 +116,17 @@ struct ProofView: View {
             do { try await Task.sleep(for: .seconds(5)) } catch { return }
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.24)) { needsHint = false }
         }
-        .task(id: room.saveNotice) {
-            guard let notice = room.saveNotice, room.saved, !Task.isCancelled else { return }
+        .onChange(of: room.saveNotice) { _, notice in
             visibleSave = notice
-            AccessibilityNotification.Announcement("已存到照片").post()
+            if notice != nil, room.saved {
+                AccessibilityNotification.Announcement("已存到照片").post()
+            }
+        }
+        .onDisappear { visibleSave = nil }
+        .task(id: visibleSave) {
+            guard let notice = visibleSave else { return }
             do { try await Task.sleep(for: .seconds(3)) } catch { return }
-            guard room.saveNotice == notice else { return }
+            guard room.saveNotice == notice, visibleSave == notice else { return }
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) { visibleSave = nil }
         }
         .task(id: idleKey) {
@@ -440,7 +445,7 @@ struct ProofView: View {
         .tint(room.saved ? Darkroom.paper : Darkroom.amber)
         .foregroundStyle(.black)
         .disabled(room.saving || room.live == nil || !interactive)
-        .accessibilityLabel(room.saved ? "已存到照片，分享作品" : "保存实况到照片")
+        .accessibilityLabel(room.saved ? "分享已保存的版本" : "保存实况到照片")
         .accessibilityIdentifier("proof.save")
     }
 }

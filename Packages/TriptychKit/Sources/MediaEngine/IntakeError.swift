@@ -1,0 +1,20 @@
+import Foundation
+
+/// These messages are safe to surface. Provider errors may include private filenames.
+public enum IntakeError: LocalizedError, Equatable {
+    case count(Int), stillOnly, incomplete, duplicate, unavailable, storage, lostLease
+
+    public var errorDescription: String? {
+        switch self {
+        case .count(let n) where n < Journey.size.lowerBound:
+            "还差 \(Journey.size.lowerBound - n) 张，请一起选 3–30 张实况照片。"
+        case .count: "一次最多接收 30 张实况照片。"
+        case .stillOnly: "只收到了静图。请在 Triptych 中选择实况照片。"
+        case .incomplete: "没有收到完整的实况。请在 Triptych 中重新选择实况照片。"
+        case .duplicate: "这组有重复的实况照片，请重新选择。"
+        case .unavailable: "暂时读不到原片。请在「照片」中下载完整实况后重试。"
+        case .storage: "无法写入暗房。请解锁手机并检查可用空间后重试。"
+        case .lostLease: "这组照片的状态已改变，请重新打开暗房。"
+        }
+    }
+}

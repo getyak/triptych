@@ -34,6 +34,25 @@ import MediaEngine
     #expect(!session.canUndo)
 }
 
+@Test func undoDescribesTheLastRealEditInThisLayoutAfterReopening() throws {
+    var session = try PrintSession(order: [.triptych: [0,1,2], .hero: [1,0,2],
+                                           .best: [1], .contact: [0,1,2,3]], count: 4)
+    #expect(session.undoKind == nil)
+    _ = session.replace(slot: 1, alternatives: [3])
+    session.setMood(.night)
+    session.setPeak(1.4, slot: 1, duration: 3)
+    session.toggleMute()
+    session = try JSONDecoder().decode(PrintSession.self, from: JSONEncoder().encode(session))
+    session.select(.hero)
+    #expect(session.undoKind == nil)
+    session.select(.triptych)
+    for step in [PrintSession.UndoKind.sound, .frame, .mood, .replacement] {
+        #expect(session.undoKind == step)
+        session.undo()
+    }
+    #expect(session.undoKind == nil)
+}
+
 @Test func cannotStartWithInvalidChoices() {
     #expect(throws: ImportFailure.self) {
         try PrintSession(order: [.triptych: [0,1,1]], count: 3)

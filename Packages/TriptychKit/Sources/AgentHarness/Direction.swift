@@ -214,6 +214,13 @@ public struct PrintRecipe: Sendable, Codable, Equatable {
     private let recipeVersion: Int
     private let adjustedPanels: [CGRect]?
 
+    /// Only a protected triptych with a portrait row can gain a different
+    /// split when a v7 edit is composed with upright movie dimensions.
+    var canChangeSplit: Bool {
+        recipeVersion == 7 && adjustedPanels == nil && edit.layout == .triptych
+            && frames.contains(where: \.tall) && frames.contains { $0.bounds != nil }
+    }
+
     /// Changing film or sound must not recompose a saved portrait.
     public func matchesFraming(of other: PrintRecipe) -> Bool {
         recipeVersion == other.recipeVersion && adjustedPanels == other.adjustedPanels

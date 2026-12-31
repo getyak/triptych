@@ -361,11 +361,26 @@ struct ProofView: View {
 
     private var adjustments: some View {
         HStack(spacing: 12) {
-            if room.draft?.session.canUndo == true {
-                Button { room.change { $0.undo() } } label: {
-                    Text("撤销").padding(.horizontal, 11).target()
+            if let undo = room.draft?.session.undoKind {
+                if room.saved {
+                    Menu {
+                        Section("相册里的作品会保留") {
+                            Button(undo.title, systemImage: "arrow.uturn.backward") {
+                                room.change { $0.undo() }
+                            }
+                        }
+                    } label: {
+                        Text("历史").padding(.horizontal, 11).target()
+                    }
+                    .filmGlass().accessibilityIdentifier("proof.history")
+                    .accessibilityHint(undo.title)
+                } else {
+                    Button { room.change { $0.undo() } } label: {
+                        Text("撤销").padding(.horizontal, 11).target()
+                    }
+                    .filmGlass().accessibilityIdentifier("proof.undo")
+                    .accessibilityLabel(undo.title)
                 }
-                .filmGlass().accessibilityIdentifier("proof.undo")
             }
             Menu {
                 ForEach(edit.indices.indices, id: \.self) { i in
@@ -425,6 +440,17 @@ struct ProofView: View {
         .disabled(room.saving || room.live == nil || !interactive)
         .accessibilityLabel(room.saved ? "已存到照片，分享作品" : "保存实况到照片")
         .accessibilityIdentifier("proof.save")
+    }
+}
+
+private extension PrintSession.UndoKind {
+    var title: String {
+        switch self {
+        case .replacement: "撤销上次换格"
+        case .mood: "撤销上次氛围调整"
+        case .frame: "撤销上次调帧"
+        case .sound: "撤销上次原声调整"
+        }
     }
 }
 

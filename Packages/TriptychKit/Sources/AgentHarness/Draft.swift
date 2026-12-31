@@ -1,0 +1,66 @@
+import Foundation
+import MediaEngine
+
+/// A local edit session and the most recent confirmed write for each layout.
+public struct Draft: Codable, Sendable {
+    public var session: PrintSession
+    private var saved: [PrintLayout: PrintRecipe] = [:]
+    public var pending: PrintRecipe?
+    private var priorWrite: Bool?
+
+    // Missing only on pre-migration drafts. An explicit empty list prevents
+    // later unadjusted prints (also v7) from becoming legacy on each reopen.
+    private var originalSplits: [PrintRecipe]? = []
+
+    public init(session: PrintSession) {
+        self.session = session
+    }
+
+    public var needsConfirmation: Bool { pending != nil || priorWrite == true }
+
+    public func isSaved(_ recipe: PrintRecipe) -> Bool {
+        saved[session.current.layout] == recipe
+    }
+
+    public mutating func resolveSave(alreadySaved: Bool) {
+        if alreadySaved, let pending { saved[session.current.layout] = pending }
+        pending = nil
+        priorWrite = nil
+    }
+
+    public func keepsOriginalFraming(_ original: PrintRecipe) -> Bool {
+        guard original.canChangeSplit else { return false }
+        if let saved = saved[.triptych], original.matchesFraming(of: saved) { return true }
+        if let pending, original.matchesFraming(of: pending) { return true }
+        return originalSplits?.contains(where: original.matchesFraming(of:)) == true
+    }
+
+    public static func restore(_ data: Data) throws -> Draft {
+        let decoder = JSONDecoder()
+        if var draft = try? decoder.decode(Draft.self, from: data) {
+            if draft.originalSplits == nil {
+                // At most two existing compositions. Neither is proof of a
+                // successful write after saved or pending changes.
+                var splits: [PrintRecipe] = []
+                for case let recipe? in [draft.saved[.triptych], draft.pending]
+                    where recipe.canChangeSplit && !splits.contains(where: recipe.matchesFraming(of:)) {
+                    splits.append(recipe)
+                }
+                draft.originalSplits = splits
+            }
+            return draft
+        }
+        // Older development builds did not record all recipe dependencies.
+        // Recover user edits, but never assert that a newly computed image is
+        // the one in Photos. Still ask about an interrupted transaction.
+        struct Legacy: Decodable {
+            let session: PrintSession
+            let pending: Pending?
+            struct Pending: Decodable {}
+        }
+        let old = try decoder.decode(Legacy.self, from: data)
+        var draft = Draft(session: old.session)
+        draft.priorWrite = old.pending != nil
+        return draft
+    }
+}

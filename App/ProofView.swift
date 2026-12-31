@@ -43,7 +43,7 @@ struct ProofView: View {
     @Environment(\.scenePhase) private var phase
     @State private var receipt = false
     @State private var sharing = false
-    @State private var showConfirmation = false
+    @State private var visibleSave: UUID?
     @State private var receiptAction: Receipt.Action?
     @State private var touch = 1
     @State private var needsHint = true
@@ -57,8 +57,9 @@ struct ProofView: View {
     private var immersivePlayback: Bool {
         room.playing && !voiceOver && !switchControl && !type.isAccessibilitySize
     }
+    private var justSaved: Bool { visibleSave != nil && visibleSave == room.saveNotice }
     private var confirmation: Bool {
-        room.saved && (showConfirmation || voiceOver || switchControl || type.isAccessibilitySize)
+        room.saved && (justSaved || voiceOver || switchControl || type.isAccessibilitySize)
     }
     private var canHide: Bool {
         interactive && !voiceOver && !switchControl && !type.isAccessibilitySize && !receipt && !sharing && !ending
@@ -115,11 +116,13 @@ struct ProofView: View {
             do { try await Task.sleep(for: .seconds(5)) } catch { return }
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.24)) { needsHint = false }
         }
-        .task(id: room.saved) {
-            showConfirmation = room.saved
-            guard room.saved else { return }
+        .task(id: room.saveNotice) {
+            guard let notice = room.saveNotice, room.saved, !Task.isCancelled else { return }
+            visibleSave = notice
+            AccessibilityNotification.Announcement("已存到照片").post()
             do { try await Task.sleep(for: .seconds(3)) } catch { return }
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) { showConfirmation = false }
+            guard room.saveNotice == notice else { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) { visibleSave = nil }
         }
         .task(id: idleKey) {
             guard idleKey > 0 else { return }
@@ -329,10 +332,9 @@ struct ProofView: View {
 
     @ViewBuilder private var proofStatus: some View {
         if confirmation {
-            Label("已存到照片", systemImage: "checkmark.circle.fill")
+            Label(justSaved ? "已存到照片" : "已保存的版本", systemImage: "checkmark.circle.fill")
                 .font(.subheadline.weight(.medium))
                 .printCaption()
-                .onAppear { AccessibilityNotification.Announcement("已存到照片").post() }
         }
         if !room.queued.isEmpty {
             QueueMenu(room: room, compact: true).disabled(!interactive)

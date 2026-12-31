@@ -33,6 +33,49 @@ import Testing
         }
     }
 
+    private func portrait(_ score: Int, hash: UInt64) -> Moment {
+        Moment(peak: 1.2, duration: 2.4, cover: 1.2, protectedArea: SubjectProtection.canvas,
+               hasAudio: true, score: score, prefersPortrait: true, people: true,
+               brightness: 128, fingerprint: hash)
+    }
+
+    @Test func heroGivesTheProtectedLeadAPortraitSlot() throws {
+        let shots = [shot(7300), portrait(6716, hash: 0x5555555555555555),
+                     shot(6320, hash: 0xaaaaaaaaaaaaaaaa), shot(7132, hash: .max),
+                     shot(6740, hash: 0x3333333333333333), shot(5032, hash: 0xf0f0f0f0f0f0f0f0)]
+        let direction = try Direction(shots: shots)
+        #expect(direction.indices(for: .triptych) == [0, 1, 3])
+        let order = Dictionary(uniqueKeysWithValues: PrintLayout.allCases.map { ($0, direction.indices(for: $0)) })
+        var session = try PrintSession(order: order, count: shots.count)
+        session.select(.hero)
+        let hero = session.current.indices
+        #expect(hero == [3, 1, 0])
+        #expect(!direction.shots[hero[0]].hasAudio)
+        #expect(direction.shots[hero[1]].protectedArea == SubjectProtection.canvas)
+        #expect(direction.indices(for: .best) == [0])
+        #expect(direction.indices(for: .contact) == Array(shots.indices))
+    }
+
+    @Test func heroFavorsAMuchStrongerOpeningOverReversingTheStory() throws {
+        let shots = [shot(9000), portrait(8000, hash: 0x5555555555555555), shot(6100, hash: .max)]
+        let direction = try Direction(shots: shots)
+        #expect(direction.indices(for: .hero) == [0, 1, 2])
+    }
+
+    @Test func heroUsesTheOnlyFittingSceneOrKeepsTheOriginalLead() throws {
+        let first = portrait(7500, hash: 0)
+        let lead = portrait(8000, hash: 0x5555555555555555)
+        let last = portrait(7500, hash: .max)
+        let opening = try Direction(shots: [shot(7500), lead, last])
+        #expect(opening.indices(for: .hero) == [0, 1, 2])
+        let closing = try Direction(shots: [first, lead, shot(7500, hash: .max)])
+        #expect(closing.indices(for: .hero) == [2, 1, 0])
+        let portraits = try Direction(shots: [first, lead, last])
+        #expect(portraits.indices(for: .hero) == [1, 0, 2])
+        let group = try Direction(shots: [shot(7500, people: true), lead, shot(7500, people: true, hash: .max)])
+        #expect(group.indices(for: .hero) == [1, 0, 2])
+    }
+
     @Test func nearDuplicatesDoNotCrowdOutAnotherScene() throws {
         let shots = [shot(8200), shot(8150, hash: 1), shot(8000, people: true, hash: .max),
                      shot(7950, hash: 0x5555555555555555)]

@@ -73,7 +73,7 @@ public struct Direction: Sendable {
         let contact = Array(shortlist.prefix(6)).sorted()
         let candidates: [(Board, [Int])] = [
             (.triptych, story),
-            (.hero, [story[1], story[0], story[2]]),
+            (.hero, Self.hero(for: story, shots: shots)),
             (.best, [ranked[0]]),
             (.contact, contact)
         ]
@@ -96,6 +96,23 @@ public struct Direction: Sendable {
         self.shots = shots
         self.ranked = ranked
         self.boards = boards
+    }
+
+    private static func hero(for story: [Int], shots: [Moment]) -> [Int] {
+        let opening = story[0], lead = story[1], closing = story[2]
+        let original = [lead, opening, closing]
+        guard shots[lead].prefersPortrait else { return original }
+
+        // Keep the protected lead in the second, upright slot. Only promote
+        // scenery from this story, so its frame and audio stay together.
+        let canOpen = !shots[opening].prefersPortrait && !shots[opening].people
+        let canClose = !shots[closing].prefersPortrait && !shots[closing].people
+        // A closing scene within two points on a 100-point scale gives the
+        // poster a different opening from the triptych without a large quality loss.
+        if canClose && (!canOpen || shots[closing].score + 200 >= shots[opening].score) {
+            return [closing, lead, opening]
+        }
+        return canOpen ? story : original
     }
 
     /// At most 1,320 ordered triples. Ties retain lexicographic input order.

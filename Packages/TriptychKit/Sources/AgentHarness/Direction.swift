@@ -1,0 +1,126 @@
+import Foundation
+import MediaEngine
+
+/// Times are seconds relative to the effective video range, independent of
+/// QuickTime edit-list offsets. The optional cover is observed, never guessed.
+public struct Moment: Sendable {
+    public let peak: Double
+    public let duration: Double
+    public let cover: Double?
+    /// Upright image coordinates with a top-left origin.
+    public let protectedArea: CGRect?
+    public let hasAudio: Bool
+    public let score: Int
+
+    let people: Bool
+    let brightness: Int
+    let fingerprint: UInt64
+
+    /// A proxy for scene continuity, with no face descriptors or location.
+    func matches(_ other: Moment) -> Bool {
+        (fingerprint ^ other.fingerprint).nonzeroBitCount <= 10
+            && abs(brightness - other.brightness) <= 28
+    }
+
+    var feasible: Bool {
+        duration.isFinite && duration >= 1.8 && peak >= 0.9 && duration - peak >= 0.9 - 0.00001
+    }
+}
+
+public struct Direction: Sendable {
+    public let shots: [Moment]
+    private let boards: [PrintLayout: [Int]]
+    private let ranked: [Int]
+
+    /// Zero-based input indices in visual order (the first Hero is the lead).
+    public func indices(for layout: PrintLayout) -> [Int] {
+        boards[layout, default: []]
+    }
+
+    public func alternatives(for index: Int) -> [Int] {
+        guard shots.indices.contains(index) else { return [] }
+        return ranked.filter { $0 != index && shots[index].matches(shots[$0]) }
+    }
+
+    init(shots: [Moment]) throws {
+        let ids = shots.indices.compactMap { ShotID($0 + 1) }
+        guard ids.count == shots.count else { throw ImportFailure.count(shots.count) }
+        let journey = try Journey(source: .today, shots: ids)
+        let ranked = shots.indices.sorted {
+            shots[$0].score == shots[$1].score ? $0 < $1 : shots[$0].score > shots[$1].score
+        }
+        var scenes: [Int] = []
+        var repeats: [Int] = []
+        for index in ranked {
+            if scenes.contains(where: { shots[index].matches(shots[$0]) }) {
+                repeats.append(index)
+            } else {
+                scenes.append(index)
+            }
+        }
+        let shortlist = (scenes + repeats).prefix(12)
+        let story = Self.story(from: shortlist.sorted(), shots: shots)
+        let contact = Array(shortlist.prefix(6)).sorted()
+        let candidates: [(Board, [Int])] = [
+            (.triptych, story),
+            (.hero, [story[1], story[0], story[2]]),
+            (.best, [ranked[0]]),
+            (.contact, contact)
+        ]
+        var boards: [PrintLayout: [Int]] = [:]
+        for (board, indices) in candidates {
+            let proposal = Proposal(layout: board, slots: indices.map { $0 + 1 },
+                                    motion: .aligned, mood: .automatic)
+            let cut = try ProposalGate().resolve(
+                proposal, in: journey, sheet: ids,
+                cropIsSafe: { shot, _, _ in
+                    guard let area = shots[shot.index - 1].protectedArea else { return true }
+                    // Renderer must fit the upright image if the union will not fit a fill crop.
+                    return !area.isEmpty && SubjectProtection.canvas.contains(area)
+                },
+                motionIsFeasible: { cut in cut.shots.allSatisfy { shots[$0.index - 1].feasible } }
+            )
+            boards[cut.layout] = cut.shots.map { $0.index - 1 }
+        }
+        self.shots = shots
+        self.ranked = ranked
+        self.boards = boards
+    }
+
+    /// At most 1,320 ordered triples. Ties retain lexicographic input order.
+    /// Prefer a wide opening, a strong human/detail beat and an ordered close.
+    private static func story(from pool: [Int], shots: [Moment]) -> [Int] {
+        var highest = Int.min
+        var result: [Int] = []
+        for a in pool {
+            for b in pool where b != a {
+                for c in pool where c != a && c != b {
+                    let first = shots[a], lead = shots[b], last = shots[c]
+                    let order = (a < b ? 2_000 : 0) + (b < c ? 2_000 : 0)
+                    let story = order + (lead.people ? 3_000 : 0) + (first.people ? 0 : 1_000)
+                        + lead.score / 5
+                    let repeated = first.matches(lead) || lead.matches(last) || first.matches(last)
+                    let variety = repeated ? 0 : 10_000
+                    let margin = min(first.margin, lead.margin, last.margin)
+                    let range = max(first.brightness, lead.brightness, last.brightness)
+                        - min(first.brightness, lead.brightness, last.brightness)
+                    let tone = 10_000 - range * 39
+                    let quality = (first.score + lead.score + last.score) / 3
+                    let value = 55 * quality + 15 * story + 12 * variety + 10 * margin + 8 * tone
+                    if value > highest {
+                        highest = value
+                        result = [a, b, c]
+                    }
+                }
+            }
+        }
+        return result
+    }
+}
+
+private extension Moment {
+    var margin: Int {
+        guard feasible else { return 0 }
+        return Int(min(1, min(peak, duration - peak) / 1.2) * 10_000)
+    }
+}

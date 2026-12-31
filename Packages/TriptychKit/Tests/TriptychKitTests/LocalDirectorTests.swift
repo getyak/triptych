@@ -1,0 +1,172 @@
+import AVFoundation
+import Foundation
+import MediaEngine
+import Testing
+@testable import AgentHarness
+
+@Suite struct LocalDirectorTests {
+    private func shot(_ score: Int, people: Bool = false, hash: UInt64 = 0) -> Moment {
+        Moment(peak: 1.5, duration: 3, cover: nil, protectedArea: nil, hasAudio: false,
+               score: score, people: people, brightness: 128, fingerprint: hash)
+    }
+
+    @Test func allLayoutsKeepSafeDistinctIndicesAndStoryOrder() throws {
+        let subjects = [shot(7500), shot(8000, people: true, hash: 0x5555555555555555), shot(7500, hash: .max)]
+        let result = try Direction(shots: subjects)
+        #expect(result.indices(for: .best) == [1])
+        #expect(result.indices(for: .triptych) == [0, 1, 2])
+        #expect(result.indices(for: .hero) == [1, 0, 2])
+        #expect(result.indices(for: .contact) == [0, 1, 2])
+        for count in Journey.size {
+            let shots = Array(repeating: shot(7500), count: count)
+            let first = try Direction(shots: shots)
+            let second = try Direction(shots: shots)
+            for layout in PrintLayout.allCases {
+                let indices = first.indices(for: layout)
+                #expect(indices == second.indices(for: layout))
+                #expect(layout.slots.contains(indices.count))
+                #expect(Set(indices).count == indices.count)
+                #expect(indices.allSatisfy { shots.indices.contains($0) })
+            }
+            #expect(first.indices(for: .best) == [0])
+            #expect(first.indices(for: .contact) == Array(0..<min(count, 6)))
+        }
+    }
+
+    @Test func nearDuplicatesDoNotCrowdOutAnotherScene() throws {
+        let shots = [shot(8200), shot(8150, hash: 1), shot(8000, people: true, hash: .max),
+                     shot(7950, hash: 0x5555555555555555)]
+        let direction = try Direction(shots: shots)
+        #expect(direction.indices(for: .triptych) == [0, 2, 3])
+        #expect(direction.indices(for: .best) == [0])
+        #expect(direction.alternatives(for: 0) == [1])
+        #expect(direction.alternatives(for: 2).isEmpty)
+        #expect(direction.alternatives(for: Int.min).isEmpty)
+    }
+
+    @Test func verifierRejectsUnrenderableMoments() throws {
+        let a = shot(7500)
+        let b = shot(7400)
+        let unsafe = Moment(peak: 1.5, duration: 3, cover: nil,
+                            protectedArea: CGRect(x: 0.95, y: 0.1, width: 0.3, height: 0.2),
+                            hasAudio: true, score: 9000, people: true, brightness: 120, fingerprint: 0)
+        let early = Moment(peak: 0.2, duration: 3, cover: nil, protectedArea: nil, hasAudio: false,
+                           score: 9000, people: false, brightness: 120, fingerprint: 0)
+        #expect(throws: ProposalFailure.unsafeCrop) { try Direction(shots: [a, b, unsafe]) }
+        #expect(throws: ProposalFailure.unsupportedMotion) { try Direction(shots: [early, a, b]) }
+    }
+
+    @Test func invalidInputFailsBeforeDecoding() async throws {
+        let director = LocalDirector()
+        let pair = try LivePair(still: URL(fileURLWithPath: "/invalid.jpg"),
+                                movie: URL(fileURLWithPath: "/invalid.mov"), identifier: "synthetic")
+        await #expect(throws: ImportFailure.count(2)) {
+            _ = try await director.develop([pair, pair]) { _ in }
+        }
+        await #expect(throws: ImportFailure.duplicate) {
+            _ = try await director.develop([pair, pair, pair]) { _ in }
+        }
+        #expect(throws: ImportFailure.count(31)) {
+            try Direction(shots: Array(repeating: shot(100), count: 31))
+        }
+    }
+
+    @Test func cancellationAndDeadlinePrecedeFileAccess() async throws {
+        let id = try #require(ShotID(1))
+        let director = LocalDirector()
+        await #expect(throws: DirectionFailure.timedOut) {
+            try await director.inspect(URL(fileURLWithPath: "/invalid.mov"), shot: id, deadline: .now)
+        }
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await director.develop([]) { _ in }
+        }
+        await #expect(throws: CancellationError.self) { try await task.value }
+    }
+
+    @Test func faceProtectionHasHeadroomAndClipsToImage() {
+        let left = SubjectProtection.face(CGRect(x: 0.01, y: 0.25, width: 0.1, height: 0.5))
+        #expect(left.minX == 0)
+        #expect(abs(left.maxX - 0.122) < 0.0001)
+        #expect(abs(left.minY - 0.15) < 0.0001)
+        #expect(abs(left.maxY - 0.81) < 0.0001)
+        let right = SubjectProtection.face(CGRect(x: 0.90, y: 0.85, width: 0.1, height: 0.15))
+        #expect(left.union(right).maxX == 1)
+        #expect(right.minY == 0)
+    }
+}
+
+extension LocalDirectorTests {
+    @Test(arguments: [true, false])
+    func picksRealDetailedFrameWithRoomForMotion(withMarker: Bool) async throws {
+        let root = ProcessInfo.processInfo.environment["DEV_ARTIFACT_DIR"].map { URL(fileURLWithPath: $0) }
+        let movie = (root ?? FileManager.default.temporaryDirectory)
+            .appendingPathComponent(UUID().uuidString).appendingPathExtension("mov")
+        defer { try? FileManager.default.removeItem(at: movie) }
+        let size = 192
+        let writer = try AVAssetWriter(outputURL: movie, fileType: .mov)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: size, AVVideoHeightKey: size
+        ])
+        let attributes = CVPixelBufferCreationAttributes(
+            pixelFormatType: .init(rawValue: kCVPixelFormatType_32BGRA), size: .init(width: size, height: size)
+        )
+        let receiver = writer.inputPixelBufferReceiver(for: input, pixelBufferAttributes: attributes)
+        let key = "mdta/com.apple.quicktime.still-image-time"
+        var metadata: AVAssetWriterInput.MetadataReceiver?
+        if withMarker {
+            let spec = [kCMMetadataFormatDescriptionMetadataSpecificationKey_Identifier as String: key,
+                        kCMMetadataFormatDescriptionMetadataSpecificationKey_DataType as String:
+                            kCMMetadataBaseDataType_SInt8 as String]
+            var format: CMMetadataFormatDescription?
+            let status = CMMetadataFormatDescriptionCreateWithMetadataSpecifications(
+                allocator: kCFAllocatorDefault, metadataType: kCMMetadataFormatType_Boxed,
+                metadataSpecifications: [spec] as CFArray, formatDescriptionOut: &format
+            )
+            try #require(status == noErr && format != nil)
+            let track = AVAssetWriterInput(mediaType: .metadata, outputSettings: nil,
+                                           sourceFormatHint: format)
+            metadata = writer.inputMetadataReceiver(for: track)
+        }
+        try writer.start()
+        writer.startSession(atSourceTime: .zero)
+        if let metadata {
+            let item = AVMutableMetadataItem()
+            item.identifier = AVMetadataIdentifier(rawValue: key)
+            item.dataType = kCMMetadataBaseDataType_SInt8 as String
+            item.value = NSNumber(value: Int8(-1))
+            let range = CMTimeRange(start: CMTime(value: 13, timescale: 10),
+                                    duration: CMTime(value: 1, timescale: 10))
+            try await metadata.append(AVTimedMetadataGroup(items: [item], timeRange: range))
+            metadata.finish()
+        }
+        for n in 0..<30 {
+            var pixels = try CVMutablePixelBuffer(attributes)
+            pixels.accessUnsafeMutableRawPlaneBytes { planes in
+                let bytes = planes[0].bytes
+                let stride = planes[0].properties.bytesPerRow
+                for y in 0..<size {
+                    for x in 0..<size {
+                        let offset = y * stride + x * 4
+                        let stripe = (x / 8 + y / 8).isMultiple(of: 2)
+                        let value: UInt8 = (16...18).contains(n) ? (stripe ? 60 : 200) : 128
+                        for c in 0...2 { bytes[offset + c] = value }
+                        bytes[offset + 3] = 255
+                    }
+                }
+            }
+            try await receiver.append(CVReadOnlyPixelBuffer(pixels), with: CMTime(value: Int64(n), timescale: 10))
+        }
+        receiver.finish()
+        writer.endSession(atSourceTime: CMTime(value: 3, timescale: 1))
+        await writer.finishWriting()
+        try #require(writer.status == .completed)
+        let id = try #require(ShotID(1))
+        let picked = try await LocalDirector().inspect(movie, shot: id)
+        #expect((1.6..<1.9).contains(picked.peak))
+        #expect((0...10_000).contains(picked.score))
+        #expect(!picked.hasAudio)
+        #expect(picked.cover == (withMarker ? 1.3 : nil))
+        #expect(abs(picked.duration - 3) < 0.01)
+    }
+}

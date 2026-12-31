@@ -1,0 +1,171 @@
+import AVFoundation
+import Foundation
+import MediaEngine
+
+public enum DirectionFailure: Error {
+    case coolingDown, timedOut
+}
+
+/// A single job visits one video at a time. Frames, Vision observations and
+/// camera-motion estimates never leave this process or outlive the clip.
+public actor LocalDirector {
+    public init() {}
+
+    public func develop(_ pairs: [LivePair], progress: @Sendable (Double) -> Void) async throws -> Direction {
+        try Task.checkCancellation()
+        guard Journey.size.contains(pairs.count) else { throw ImportFailure.count(pairs.count) }
+        guard Set(pairs.map(\.identifier)).count == pairs.count else { throw ImportFailure.duplicate }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(90))
+        var shots: [Moment] = []
+        for (index, pair) in pairs.enumerated() {
+            try Task.checkCancellation()
+            guard let id = ShotID(index + 1) else { throw ImportFailure.unavailable }
+            let result = try await inspect(pair.movie, shot: id, deadline: deadline)
+            try Task.checkCancellation()
+            shots.append(result)
+            progress(Double(shots.count) / Double(pairs.count))
+        }
+        let direction = try Direction(shots: shots)
+        try Task.checkCancellation()
+        return direction
+    }
+
+    // A soft deadline at decode boundaries. AVFoundation and Vision own
+    // individual requests, so no detached task can finish after the job.
+    private static func check(_ deadline: ContinuousClock.Instant) throws {
+        try Task.checkCancellation()
+        guard ProcessInfo.processInfo.thermalState != .critical else { throw DirectionFailure.coolingDown }
+        guard ContinuousClock.now < deadline else { throw DirectionFailure.timedOut }
+    }
+
+    nonisolated func inspect(
+        _ url: URL, shot: ShotID, deadline: ContinuousClock.Instant = .now.advanced(by: .seconds(90))
+    ) async throws -> Moment {
+        try Self.check(deadline)
+        let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        guard let video = try await asset.loadTracks(withMediaType: .video).first else {
+            throw ImportFailure.unavailable
+        }
+        let duration = try await asset.load(.duration)
+        let track = try await video.load(.timeRange)
+        let range = CMTimeRange(start: .zero, duration: duration).intersection(track)
+        guard range.isValid, range.start.isNumeric, range.duration.isNumeric,
+              range.duration.seconds >= 1.8 else { throw ImportFailure.unavailable }
+        let hasAudio: Bool
+        if let audio = try await asset.loadTracks(withMediaType: .audio).first {
+            let (enabled, volume, audioRange) = try await audio.load(.isEnabled, .preferredVolume, .timeRange)
+            let overlap = range.intersection(audioRange)
+            hasAudio = enabled && volume > 0 && overlap.isValid && !overlap.isEmpty
+        } else {
+            hasAudio = false
+        }
+        let cover = try? await Self.coverTime(asset: asset, range: range)
+        try Self.check(deadline)
+
+        let scale = CMTimeScale(Timeline.timeScale)
+        let length = range.duration.seconds
+        let center = length / 2
+        let preferred = cover ?? center
+        // Dense around the feasible cover window. Sample toward both ends as
+        // well, so a person moving through the frame influences the whole crop.
+        var sampleTimes = [0.05, length * 0.25, preferred, length * 0.75, length - 0.05]
+        for step in -3...3 {
+            sampleTimes.append(center + Double(step) / 6)
+        }
+        let times = Set(sampleTimes.map { CMTime(seconds: $0, preferredTimescale: scale).value })
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 384, height: 384)
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        defer { generator.cancelAllCGImageGeneration() }
+
+        var union = CGRect.null
+        var previous: FrameFeatures?
+        var winner: Candidate?
+        for ticks in times.sorted() {
+            try Self.check(deadline)
+            let target = range.start + CMTime(value: ticks, timescale: scale)
+            guard target >= range.start && target < range.end else { continue }
+            let frame = try await generator.image(at: target)
+            try Task.checkCancellation()
+            let subjects = try await SubjectProtection.inspect(frame.image)
+            try Self.check(deadline)
+            if let bounds = subjects.bounds { union = union.union(bounds) }
+            let features = try FrameFeatures(frame.image)
+            defer { previous = features }
+            let pts = (frame.actualTime - range.start).seconds
+            let remaining = (range.end - frame.actualTime).seconds
+            let margin = min(pts, remaining)
+            guard pts.isFinite, margin >= 0.9 else { continue }
+            let score = try Candidate(
+                shot: shot, features: features, subjects: subjects, previous: previous,
+                pts: pts, margin: margin, preferred: preferred
+            )
+            if score.isPreferred(over: winner) { winner = score }
+        }
+        guard let winner else { throw ImportFailure.unavailable }
+        return Moment(peak: winner.pts, duration: length, cover: cover,
+                      protectedArea: union.isNull ? nil : union, hasAudio: hasAudio,
+                      score: winner.score, people: winner.people, brightness: winner.brightness,
+                      fingerprint: winner.fingerprint)
+    }
+
+    private static func coverTime(asset: AVAsset, range: CMTimeRange) async throws -> Double? {
+        let marker = "mdta/com.apple.quicktime.still-image-time"
+        let tracks = try await asset.loadTracks(withMediaType: .metadata)
+        for track in tracks.prefix(8) {
+            try Task.checkCancellation()
+            let formats = try await track.load(.formatDescriptions)
+            let ids = formats.compactMap { CMMetadataFormatDescriptionGetIdentifiers($0) as? [String] }
+            if !ids.isEmpty && !ids.contains(where: { $0.contains(marker) }) { continue }
+            let reader = try AVAssetReader(asset: asset)
+            defer { if reader.status == .reading { reader.cancelReading() } }
+            let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+            guard reader.canAdd(output) else { continue }
+            let provider = reader.outputMetadataProvider(for: output)
+            try reader.start()
+            for _ in 0..<256 {
+                try Task.checkCancellation()
+                guard let group = try await provider.next() else { break }
+                if group.items.contains(where: { $0.identifier?.rawValue == marker }),
+                   group.timeRange.start >= range.start, group.timeRange.start < range.end {
+                    return (group.timeRange.start - range.start).seconds
+                }
+            }
+        }
+        return nil
+    }
+}
+
+private struct Candidate {
+    let pts: Double
+    let distance: Double
+    let score: Int
+    let people: Bool
+    let brightness: Int
+    let fingerprint: UInt64
+
+    init(shot: ShotID, features: FrameFeatures, subjects: SubjectProtection, previous: FrameFeatures?,
+         pts: Double, margin: Double, preferred: Double) throws {
+        let headroom = Int(min(1, margin / 1.2) * 100)
+        let balance = subjects.people ? (subjects.bounds.map { Int(100 - 100 * abs($0.midX - 0.5)) } ?? 50) : 50
+        let motion = features.motion(from: previous).map { ($0 + headroom) / 2 }
+        guard let evidence = Evidence(shot: shot, detail: features.detail, expression: subjects.expression,
+                                      composition: balance, exposure: features.exposure, motion: motion,
+                                      aesthetics: 50) else { throw ImportFailure.unavailable }
+        self.pts = pts
+        distance = abs(pts - preferred)
+        score = evidence.score
+        people = subjects.people
+        brightness = features.brightness
+        fingerprint = features.fingerprint
+    }
+
+    func isPreferred(over other: Self?) -> Bool {
+        guard let other else { return true }
+        if score != other.score { return score > other.score }
+        if distance != other.distance { return distance < other.distance }
+        return pts < other.pts
+    }
+}

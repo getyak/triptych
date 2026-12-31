@@ -15,6 +15,12 @@ public struct Development: Sendable {
         public let phase: Phase
         public let percent: Int
 
+        public init(from decoder: any Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            try self.init(phase: values.decode(Phase.self, forKey: .phase),
+                          percent: values.decode(Int.self, forKey: .percent))
+        }
+
         public init(phase: Phase, percent: Int) {
             self.phase = phase
             self.percent = phase == .ready ? 100 : min(99, max(0, percent))

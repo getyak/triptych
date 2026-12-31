@@ -1,0 +1,95 @@
+import Foundation
+
+/// Indices are local to one immutable import. No Photos identifiers or image data are persisted.
+public struct PrintEdit: Codable, Sendable, Equatable {
+    public let layout: PrintLayout
+    public fileprivate(set) var indices: [Int]
+    public fileprivate(set) var peaks: [Int: Double] = [:]
+    public fileprivate(set) var mood: Mood = .automatic
+    public fileprivate(set) var muted = false
+
+    fileprivate func valid(count: Int, durations: [Double]?) -> Bool {
+        layout.slots.contains(indices.count) && Set(indices).count == indices.count
+            && indices.allSatisfy { (0..<count).contains($0) }
+            && peaks.allSatisfy { key, value in
+                indices.contains(key) && value.isFinite && value >= 0.9
+                    && (durations.map { value <= $0[key] - 0.9 } ?? true)
+            }
+    }
+}
+
+public struct PrintSession: Codable, Sendable {
+    public private(set) var current: PrintEdit
+    private var others: [PrintLayout: PrintEdit]
+    private var history: [PrintLayout: [PrintEdit]] = [:]
+    private let count: Int
+
+    public init(order: [PrintLayout: [Int]], count: Int) throws {
+        guard Journey.size.contains(count) else { throw ImportFailure.count(count) }
+        var edits = [PrintLayout: PrintEdit]()
+        for layout in PrintLayout.allCases {
+            let edit = PrintEdit(layout: layout, indices: order[layout] ?? [])
+            guard edit.valid(count: count, durations: nil) else { throw ImportFailure.unavailable }
+            edits[layout] = edit
+        }
+        guard let first = edits.removeValue(forKey: .triptych) else { throw ImportFailure.unavailable }
+        self.current = first
+        self.others = edits
+        self.count = count
+    }
+
+    public func isValid(durations: [Double]) -> Bool {
+        guard durations.count == count, Journey.size.contains(count),
+              current.valid(count: count, durations: durations),
+              others.count == PrintLayout.allCases.count - 1, others[current.layout] == nil
+        else { return false }
+        return others.allSatisfy { $0.key == $0.value.layout && $0.value.valid(count: count, durations: durations) }
+            && history.allSatisfy { layout, stack in
+                stack.count <= 30 && stack.allSatisfy { $0.layout == layout && $0.valid(count: count, durations: durations) }
+            }
+    }
+
+    public mutating func select(_ layout: PrintLayout) {
+        guard let next = others.removeValue(forKey: layout) else { return }
+        others[current.layout] = current
+        current = next
+    }
+
+    public var canUndo: Bool { history[current.layout]?.isEmpty == false }
+    public mutating func undo() {
+        if let edit = history[current.layout]?.popLast() { current = edit }
+    }
+
+    private mutating func change(_ body: (inout PrintEdit) -> Void) {
+        let prior = current
+        body(&current)
+        guard prior != current else { return }
+        history[current.layout, default: []].append(prior)
+        if history[current.layout, default: []].count > 30 { history[current.layout]?.removeFirst() }
+    }
+
+    public mutating func setMood(_ mood: Mood) { change { $0.mood = mood } }
+    public mutating func toggleMute() { change { $0.muted.toggle() } }
+    public mutating func setPeak(_ seconds: Double, slot: Int, duration: Double) {
+        guard current.indices.indices.contains(slot), seconds.isFinite, duration.isFinite,
+              seconds >= 0.9, seconds <= duration - 0.9 else { return }
+        change { $0.peaks[$0.indices[slot]] = seconds }
+    }
+
+    @discardableResult
+    public mutating func replace(slot: Int, alternatives: [Int]) -> Bool {
+        guard current.indices.indices.contains(slot) else { return false }
+        let old = current.indices[slot]
+        let choices = alternatives.filter { (0..<count).contains($0) && $0 != old }
+        if let next = choices.first(where: { !current.indices.contains($0) }) {
+            change {
+                $0.indices[slot] = next
+                $0.peaks.removeValue(forKey: old)
+            }
+        } else if current.layout == .contact, let other = choices.first,
+                  let second = current.indices.firstIndex(of: other) {
+            change { $0.indices.swapAt(slot, second) }
+        } else { return false }
+        return true
+    }
+}

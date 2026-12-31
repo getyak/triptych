@@ -10,10 +10,16 @@
         <key>NSExtensionAttributes</key>
         <dict>
             <key>NSExtensionActivationRule</key>
-            <dict>
-                <key>NSExtensionActivationSupportsImageWithMaxCount</key><integer>30</integer>
-                <key>NSExtensionActivationSupportsMovieWithMaxCount</key><integer>30</integer>
-            </dict>
+            <string>
+                extensionItems.@count &gt; 0 AND
+                SUBQUERY(extensionItems, $item,
+                    $item.attachments.@count &gt; 0 AND $item.attachments.@count &lt;= 30 AND
+                    SUBQUERY($item.attachments, $attachment,
+                        ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "com.apple.live-photo" OR
+                        ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.image"
+                    ).@count == $item.attachments.@count
+                ).@count == extensionItems.@count
+            </string>
         </dict>
     </dict>
 </dict>

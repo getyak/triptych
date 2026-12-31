@@ -59,8 +59,8 @@ final class Room {
     var count: Int { roll?.pairs.count ?? 0 }
     var edit: PrintEdit? { draft?.session.current }
     var saved: Bool {
-        guard let edit, let recipe = printedRecipe else { return false }
-        return draft?.saved[edit.layout] == recipe
+        guard let recipe = printedRecipe else { return false }
+        return draft?.isSaved(recipe) == true
     }
     var soundSlot: Int? {
         guard let edit, let direction else { return nil }
@@ -68,7 +68,7 @@ final class Room {
         return direction.shots[edit.indices[lead]].hasAudio ? lead : nil
     }
     var hasSound: Bool { soundSlot != nil && edit?.muted == false }
-    var pending: Bool { draft?.pending != nil || draft?.priorWrite == true }
+    var pending: Bool { draft?.needsConfirmation == true }
 
     func active() {
         foreground = true
@@ -277,8 +277,9 @@ final class Room {
     /// Run the same framing pass used by the print, on a disposable copy of
     /// the edit. Scrubbing must not add undo steps or change the saved print.
     func framing(at seconds: Double, slot: Int, source: CGSize) async throws -> CGRect {
-        guard let roll, let direction, var session = draft?.session,
-              session.current.indices.indices.contains(slot) else { throw FilmError.invalidPlan }
+        guard let roll, let direction, let draft,
+              draft.session.current.indices.indices.contains(slot) else { throw FilmError.invalidPlan }
+        var session = draft.session
         let tag = revision
         let current = session.current
         let index = current.indices[slot]
@@ -290,8 +291,7 @@ final class Room {
         let framing = try await director.reframed(direction, for: session.current, pairs: roll.pairs)
         try Task.checkCancellation()
         guard revision == tag, edit == current, adjusting == slot else { throw CancellationError() }
-        let (plan, _) = try await compose(session.current, framing: framing, pairs: roll.pairs,
-                                          saved: draft?.saved[current.layout], pending: draft?.pending)
+        let (plan, _) = try await compose(session.current, framing: framing, pairs: roll.pairs, draft: draft)
         try Task.checkCancellation()
         guard revision == tag, edit == current, adjusting == slot else { throw CancellationError() }
         let panels = plan.frames
@@ -340,8 +340,7 @@ final class Room {
                 let framing = try await director.reframed(direction, for: edit, pairs: roll.pairs)
                 try Task.checkCancellation()
                 guard id == revision else { return }
-                let (plan, recipe) = try await compose(edit, framing: framing, pairs: roll.pairs,
-                                                       saved: draft.saved[edit.layout], pending: draft.pending)
+                let (plan, recipe) = try await compose(edit, framing: framing, pairs: roll.pairs, draft: draft)
                 try Task.checkCancellation()
                 guard revision == id else { return }
                 let image = try await renderer.preview(plan, mood: edit.mood)
@@ -401,7 +400,7 @@ final class Room {
 
     func save() {
         guard !saving, !saved, !pending, !busy, !closing, live != nil,
-              let pair, let roll, let edit, let recipe = printedRecipe,
+              let pair, let roll, let recipe = printedRecipe,
               var copy = draft else { return }
         playing = false
         saving = true
@@ -411,10 +410,12 @@ final class Room {
             do {
                 try await files.record(copy, id: roll.id)
                 try await library.save(pair)
-                copy.saved[edit.layout] = recipe
+                copy.resolveSave(alreadySaved: true)
                 dial.fire(.saved)
-            } catch { notify(error) }
-            copy.pending = nil
+            } catch {
+                copy.resolveSave(alreadySaved: false)
+                notify(error)
+            }
             draft = copy
             do { try await files.record(copy, id: roll.id) }
             catch { alert = "未能记录保存状态。请先在「照片」确认是否已有成片。" }
@@ -422,11 +423,8 @@ final class Room {
     }
 
     func resolveSave(alreadySaved: Bool) {
-        guard let roll, var copy = draft, let edit, pending, !saving, !closing else { return }
-        let recipe = copy.pending
-        copy.priorWrite = false
-        copy.pending = nil
-        if alreadySaved, let recipe { copy.saved[edit.layout] = recipe }
+        guard let roll, var copy = draft, pending, !saving, !closing else { return }
+        copy.resolveSave(alreadySaved: alreadySaved)
         saving = true
         Task {
             defer { saving = false }
@@ -484,10 +482,10 @@ final class Room {
     }
 }
 
-/// A previously saved or pending print must reopen with its own framing.
-/// Only a new composition may choose a different split between panels.
+/// Keep legacy splits through undo, including after a later save or a
+/// declined pending transaction. Preview and export share this decision.
 @concurrent private func compose(
-    _ edit: PrintEdit, framing: Direction, pairs: [LivePair], saved: PrintRecipe?, pending: PrintRecipe?
+    _ edit: PrintEdit, framing: Direction, pairs: [LivePair], draft: Draft
 ) async throws -> (PrintComposition, PrintRecipe) {
     try Task.checkCancellation()
     guard pairs.count == framing.shots.count,
@@ -498,9 +496,7 @@ final class Room {
                         protectedArea: shot.protectedArea, prefersPortrait: shot.prefersPortrait,
                         focalArea: shot.focalArea)
     }
-    let keepOriginal = [saved, pending].contains { recipe in
-        if let recipe { original.matchesFraming(of: recipe) } else { false }
-    }
+    let keepOriginal = draft.keepsOriginalFraming(original)
     let sizes = keepOriginal ? [] : edit.indices.compactMap { framing.shots[$0].uprightSize }
     let plan = PrintComposition(layout: edit.layout, exposures: exposures, sizes: sizes)
     guard let panels = plan.adjustedPanels else { return (plan, original) }

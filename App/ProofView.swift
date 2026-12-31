@@ -1,6 +1,5 @@
 import DesignSystem
 import FilmRenderer
-import LinkPresentation
 import MediaEngine
 import PhotosUI
 import SwiftUI
@@ -44,6 +43,7 @@ struct ProofView: View {
     @Environment(\.scenePhase) private var phase
     @State private var receipt = false
     @State private var sharing = false
+    @State private var showConfirmation = false
     @State private var receiptAction: Receipt.Action?
     @State private var touch = 1
     @State private var needsHint = true
@@ -57,8 +57,11 @@ struct ProofView: View {
     private var immersivePlayback: Bool {
         room.playing && !voiceOver && !switchControl && !type.isAccessibilitySize
     }
+    private var confirmation: Bool {
+        room.saved && (showConfirmation || voiceOver || switchControl || type.isAccessibilitySize)
+    }
     private var canHide: Bool {
-        interactive && !voiceOver && !switchControl && !type.isAccessibilitySize && !receipt && !ending
+        interactive && !voiceOver && !switchControl && !type.isAccessibilitySize && !receipt && !sharing && !ending
             && !room.playing && room.adjusting == nil && !touching && room.failure == nil
             && room.live != nil && room.queued.isEmpty && room.draft?.session.canUndo != true && phase == .active
     }
@@ -111,6 +114,12 @@ struct ProofView: View {
             guard needsHint, room.live != nil else { return }
             do { try await Task.sleep(for: .seconds(5)) } catch { return }
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.24)) { needsHint = false }
+        }
+        .task(id: room.saved) {
+            showConfirmation = room.saved
+            guard room.saved else { return }
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) { showConfirmation = false }
         }
         .task(id: idleKey) {
             guard idleKey > 0 else { return }
@@ -196,9 +205,9 @@ struct ProofView: View {
         .font(.body.weight(.medium)).buttonStyle(.plain).padding(.horizontal, 16).padding(.top, 4)
     }
 
-    private var panels: [CGRect] {
-        let tall = edit.indices.indices.filter { room.direction?.shots[edit.indices[$0]].prefersPortrait == true }
-        return PrintGeometry.frames(edit.layout, count: edit.indices.count, tall: Set(tall))
+    private var panels: [CGRect] { room.displayedPanels }
+    private var canEditPanels: Bool {
+        room.displayedEdit == edit && panels.count == edit.indices.count
     }
 
     private var artwork: some View {
@@ -214,7 +223,7 @@ struct ProofView: View {
                     LiveSurface(photo: live, muted: !room.hasSound, playing: $room.playing)
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }
-                if controls && interactive && panels == room.displayedPanels {
+                if controls && interactive && canEditPanels {
                     ForEach(Array(panels.enumerated()), id: \.offset) { slot, rect in
                         Color.clear.contentShape(Rectangle())
                             .frame(width: scale * rect.width, height: scale * rect.height)
@@ -262,7 +271,7 @@ struct ProofView: View {
         let tap = SpatialTapGesture().onEnded { value in
             if immersivePlayback { room.playing = false; room.focused = false; return }
             guard controls else { room.focused = false; return }
-            guard interactive, scale > 0, panels == room.displayedPanels else { return }
+            guard interactive, scale > 0, canEditPanels else { return }
             let point = CGPoint(x: value.location.x / scale, y: value.location.y / scale)
             if let slot = panels.firstIndex(where: { $0.contains(point) }) {
                 room.replace(slot)
@@ -279,7 +288,7 @@ struct ProofView: View {
                     .font(.footnote.weight(.medium))
                     .printCaption().allowsHitTesting(false)
             }
-            if room.saved || !room.queued.isEmpty {
+            if confirmation || !room.queued.isEmpty {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 16) { proofStatus }
                     VStack(spacing: 4) { proofStatus }
@@ -319,7 +328,7 @@ struct ProofView: View {
     }
 
     @ViewBuilder private var proofStatus: some View {
-        if room.saved {
+        if confirmation {
             Label("已存到照片", systemImage: "checkmark.circle.fill")
                 .font(.subheadline.weight(.medium))
                 .printCaption()
@@ -366,7 +375,7 @@ struct ProofView: View {
                 Text("调帧").padding(.horizontal, 11).target()
             }
             .filmGlass().accessibilityLabel("微调关键帧")
-            .disabled(panels != room.displayedPanels)
+            .disabled(!canEditPanels)
         }
         .font(.subheadline.weight(.medium))
     }
@@ -534,38 +543,4 @@ private struct FilmGlass: ViewModifier {
         }
         .overlay { if contrast == .increased { Capsule().stroke(.white, lineWidth: 1) } }
     }
-}
-
-/// The sheet thumbnail describes the print. The only attachment remains
-/// the verified Live Photo, including when invoked from the receipt.
-private final class PrintItem: NSObject, UIActivityItemSource {
-    let photo: PHLivePhoto
-    let metadata: LPLinkMetadata
-
-    @MainActor init(photo: PHLivePhoto, cover: CGImage, title: String) {
-        self.photo = photo
-        metadata = LPLinkMetadata()
-        super.init()
-        metadata.title = "\(title) · 实况照片"
-        metadata.imageProvider = NSItemProvider(object: UIImage(cgImage: cover))
-    }
-
-    func activityViewControllerPlaceholderItem(_ controller: UIActivityViewController) -> Any { photo }
-
-    func activityViewController(_ controller: UIActivityViewController,
-                                itemForActivityType activityType: UIActivity.ActivityType?) -> Any? { photo }
-
-    func activityViewControllerLinkMetadata(_ controller: UIActivityViewController) -> LPLinkMetadata? { metadata }
-}
-
-private struct SharePrint: UIViewControllerRepresentable {
-    let photo: PHLivePhoto
-    let cover: CGImage
-    let title: String
-
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        let print = PrintItem(photo: photo, cover: cover, title: title)
-        return UIActivityViewController(activityItems: [print], applicationActivities: nil)
-    }
-    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }

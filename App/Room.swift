@@ -28,6 +28,7 @@ final class Room {
     private(set) var draft: Draft?
     private(set) var preview: CGImage?
     private(set) var displayedPanels: [CGRect] = []
+    private(set) var displayedEdit: PrintEdit?
     private(set) var live: PHLivePhoto?
     private(set) var progress = 0
     private(set) var busy = false
@@ -289,8 +290,11 @@ final class Room {
         let framing = try await director.reframed(direction, for: session.current, pairs: roll.pairs)
         try Task.checkCancellation()
         guard revision == tag, edit == current, adjusting == slot else { throw CancellationError() }
-        let tall = current.indices.indices.filter { framing.shots[current.indices[$0]].prefersPortrait }
-        let panels = PrintGeometry.frames(current.layout, count: current.indices.count, tall: Set(tall))
+        let (plan, _) = try await compose(session.current, framing: framing, pairs: roll.pairs,
+                                          saved: draft?.saved[current.layout], pending: draft?.pending)
+        try Task.checkCancellation()
+        guard revision == tag, edit == current, adjusting == slot else { throw CancellationError() }
+        let panels = plan.frames
         guard panels.indices.contains(slot) else { throw FilmError.invalidPlan }
         let chosen = framing.shots[index]
         return try PrintGeometry.visibleSource(in: source, panel: panels[slot],
@@ -336,20 +340,15 @@ final class Room {
                 let framing = try await director.reframed(direction, for: edit, pairs: roll.pairs)
                 try Task.checkCancellation()
                 guard id == revision else { return }
-                guard let recipe = PrintRecipe(edit, in: framing) else { throw FilmError.invalidPlan }
-                let exposures = edit.indices.map { index in
-                    let shot = framing.shots[index]
-                    return Exposure(pair: roll.pairs[index], peak: edit.peaks[index] ?? shot.peak,
-                                    protectedArea: shot.protectedArea, prefersPortrait: shot.prefersPortrait,
-                                    focalArea: shot.focalArea)
-                }
-                let image = try await renderer.preview(layout: edit.layout, exposures: exposures, mood: edit.mood)
+                let (plan, recipe) = try await compose(edit, framing: framing, pairs: roll.pairs,
+                                                       saved: draft.saved[edit.layout], pending: draft.pending)
                 try Task.checkCancellation()
                 guard revision == id else { return }
-                displayedPanels = PrintGeometry.frames(
-                    edit.layout, count: exposures.count,
-                    tall: Set(exposures.indices.filter { exposures[$0].prefersPortrait })
-                )
+                let image = try await renderer.preview(plan, mood: edit.mood)
+                try Task.checkCancellation()
+                guard revision == id else { return }
+                displayedPanels = plan.frames
+                displayedEdit = edit
                 preview = image
                 #if DEBUG
                 measurements.preview()
@@ -359,8 +358,7 @@ final class Room {
                 let directory = try await files.folder()
                 building = directory
                 try Task.checkCancellation()
-                let result = try await renderer.render(layout: edit.layout, exposures: exposures,
-                                                       mood: edit.mood, audioIndex: audio,
+                let result = try await renderer.render(plan, mood: edit.mood, audioIndex: audio,
                                                        directory: directory) { [weak self] fraction in
                     Task { @MainActor in self?.update(id, .printing, 70 + Int(28 * fraction)) }
                 }
@@ -463,6 +461,7 @@ final class Room {
                 live = nil
                 preview = nil
                 displayedPanels = []
+                displayedEdit = nil
                 pair = nil
                 printedRecipe = nil
                 await files.retire(folder)
@@ -483,4 +482,28 @@ final class Room {
             }
         }
     }
+}
+
+/// A previously saved or pending print must reopen with its own framing.
+/// Only a new composition may choose a different split between panels.
+@concurrent private func compose(
+    _ edit: PrintEdit, framing: Direction, pairs: [LivePair], saved: PrintRecipe?, pending: PrintRecipe?
+) async throws -> (PrintComposition, PrintRecipe) {
+    try Task.checkCancellation()
+    guard pairs.count == framing.shots.count,
+          let original = PrintRecipe(edit, in: framing) else { throw FilmError.invalidPlan }
+    let exposures = edit.indices.map { index in
+        let shot = framing.shots[index]
+        return Exposure(pair: pairs[index], peak: edit.peaks[index] ?? shot.peak,
+                        protectedArea: shot.protectedArea, prefersPortrait: shot.prefersPortrait,
+                        focalArea: shot.focalArea)
+    }
+    let keepOriginal = [saved, pending].contains { recipe in
+        if let recipe { original.matchesFraming(of: recipe) } else { false }
+    }
+    let sizes = keepOriginal ? [] : edit.indices.compactMap { framing.shots[$0].uprightSize }
+    let plan = PrintComposition(layout: edit.layout, exposures: exposures, sizes: sizes)
+    guard let panels = plan.adjustedPanels else { return (plan, original) }
+    guard let recipe = PrintRecipe(edit, in: framing, adjustedPanels: panels) else { throw FilmError.invalidPlan }
+    return (plan, recipe)
 }

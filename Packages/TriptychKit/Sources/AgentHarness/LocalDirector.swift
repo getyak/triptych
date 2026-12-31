@@ -114,7 +114,10 @@ public actor LocalDirector {
     ) async throws -> Moment {
         try Self.check(deadline)
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
-        let range = try await Self.videoRange(asset)
+        let (range, video) = try await Self.videoRange(asset)
+        let (natural, transform) = try await video.load(.naturalSize, .preferredTransform)
+        try Self.check(deadline)
+        let size = CGRect(origin: .zero, size: natural).applying(transform).size
         let hasAudio: Bool
         if let audio = try await asset.loadTracks(withMediaType: .audio).first {
             let (enabled, volume, audioRange) = try await audio.load(.isEnabled, .preferredVolume, .timeRange)
@@ -179,12 +182,12 @@ public actor LocalDirector {
         }
         return Moment(peak: winner.pts, duration: length, cover: cover,
                       protectedArea: union.isNull ? nil : union, hasAudio: hasAudio,
-                      score: winner.score, prefersPortrait: portrait && !union.isNull && union.height > 0.5,
+                      score: winner.score, uprightSize: size, prefersPortrait: portrait && !union.isNull && union.height > 0.5,
                       focalArea: focalArea, people: winner.people, brightness: winner.brightness,
                       fingerprint: winner.fingerprint)
     }
 
-    private static func videoRange(_ asset: AVAsset) async throws -> CMTimeRange {
+    private static func videoRange(_ asset: AVAsset) async throws -> (CMTimeRange, AVAssetTrack) {
         guard let video = try await asset.loadTracks(withMediaType: .video).first else {
             throw ImportFailure.unavailable
         }
@@ -195,7 +198,7 @@ public actor LocalDirector {
         let range = CMTimeRange(start: .zero, duration: duration).intersection(track)
         guard range.isValid, range.start.isNumeric, range.duration.isNumeric,
               range.duration.seconds >= 1.8 else { throw ImportFailure.unavailable }
-        return range
+        return (range, video)
     }
 
     private static func generator(for asset: AVAsset) -> AVAssetImageGenerator {
@@ -209,7 +212,7 @@ public actor LocalDirector {
 
     static func manualFrame(_ movie: URL, at time: CMTime) async throws -> CGImage {
         let asset = AVURLAsset(url: movie, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
-        let range = try await videoRange(asset)
+        let (range, _) = try await videoRange(asset)
         try Task.checkCancellation()
         guard time.isNumeric, time >= .zero, time < range.duration else { throw ImportFailure.unavailable }
         let generator = generator(for: asset)

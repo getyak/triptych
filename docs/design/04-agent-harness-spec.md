@@ -49,7 +49,7 @@ Apple 资料：[Foundation Models 可用性](https://developer.apple.com/documen
 2. **稀疏抽样**。从原封面和每段等间隔样本开始，长边最多 512 px。先计算局部梯度、直方图、曝光和抖动，取每段最多三个相隔 ≥ 150 ms 的峰，再在入围窗口解码邻帧。原封面仍是候选。
 3. **人物**。使用 Vision 人脸、landmarks、`DetectFaceCaptureQualityRequest` 和短时关联。眼睑开合用垂直间距与眼宽的比值，按同一轨迹的有效帧分布归一。遮挡、侧脸、墨镜或低分辨率计未知。表情只考察稳定、眨眼与运动模糊，不打外貌分、不推断性格或情绪类别。较大的群像使用已知主要脸的低分位，不能只保住主角而牺牲边缘同伴。
 4. **空间与画质**。`GenerateAttentionBasedSaliencyImageRequest`、Objectness、边缘能量和主体保护框共同决定候选裁切。`CalculateImageAestheticsScoresRequest` 的 overallScore 经版本化标定后只占小权重，isUtility 用来标注票据等用途画面，不能删除用户明确选择的车票或地图。参考 [Vision 美学请求](https://developer.apple.com/documentation/vision/calculateimageaestheticsscoresrequest)。
-5. **运动**。`TrackOpticalFlowRequest` 剔除相机整体运动，找能同时满足清晰、表情和动作的局部峰值。保留方向、幅度、置信度与附近安全区。无运动仍可成为优秀静格。关键帧算法详见[成像管线 `5](03-ios-native-architecture.md)。
+5. **运动**。`TrackOpticalFlowRequest` 剔除相机整体运动，找能同时满足清晰、表情和动作的局部峰值。保留方向、幅度、置信度与附近安全区。无运动仍可成为优秀静格。关键帧算法详见[成像管线第 5 节](03-ios-native-architecture.md)。
 6. **可选 Core AI**。仅用于有来源、许可、设备标定和版本记录的轻量特征模型，例如非生成式失焦分类。27 以下或模型不可载入时保留 Vision 与数值方法。系统库不自动提供“睁眼概率”，没有标定数据就保持 unknown。离线零 API 费仍有内存、电池和运行时间成本。
 
 ### 2.2 固定点评分 v1

@@ -113,3 +113,12 @@ private let ids = (1...30).compactMap(ShotID.init)
     #expect(throws: ProposalFailure.unsafeCrop) { try resolve([1, 2, 3], safe: false) }
     #expect(throws: ProposalFailure.unsupportedMotion) { try resolve([1, 2, 3], motion: false) }
 }
+
+@Test func decodedProgressObeysPhaseBounds() throws {
+    func decode(_ json: String) throws -> Int {
+        try JSONDecoder().decode(Development.ContentState.self, from: Data(json.utf8)).percent
+    }
+    #expect(try decode(#"{"phase":"printing","percent":101}"#) == 99)
+    #expect(try decode(#"{"phase":"paused","percent":-1}"#) == 0)
+    #expect(try decode(#"{"phase":"ready","percent":22}"#) == 100)
+}

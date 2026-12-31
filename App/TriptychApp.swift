@@ -1,6 +1,7 @@
 import AppIntents
 import AppIntentsKit
 import DesignSystem
+import ImageIO
 import MediaEngine
 import SwiftUI
 
@@ -139,28 +140,66 @@ private struct StartView: View {
 
 /// Bundle artwork is explicitly separate from the user's library and never enters a job.
 private struct SampleStrip: View {
+    @State private var frames: [CGImage]?
+
     var body: some View {
         GeometryReader { proxy in
-            let height = (proxy.size.height - 6) / 3
-            VStack(spacing: 3) {
-                ForEach(0..<3, id: \.self) { row in
-                    let scale = max(proxy.size.width / 764, height / 336)
-                    Image("Coast.jpg").resizable()
-                        .frame(width: 1536 * scale, height: 1024 * scale)
-                        .offset(x: (proxy.size.width - 768 * scale) / 2,
-                                y: (height - 1024 * scale / 3) / 2 - CGFloat(row) * 1024 * scale / 3)
-                        .frame(width: proxy.size.width, height: height, alignment: .topLeading)
-                        .clipped()
+            if let frames {
+                let height = max(0, (proxy.size.height - 6) / 3)
+                VStack(spacing: 3) {
+                    ForEach(frames.indices, id: \.self) { row in
+                        Image(decorative: frames[row], scale: 1)
+                            .resizable()
+                            .scaledToFill()
+                            // Keep the portrait's eyes visible on short displays.
+                            .frame(width: proxy.size.width, height: height,
+                                   alignment: row == 1 ? .top : .center)
+                            .clipped()
+                    }
                 }
+                .overlay(alignment: .bottomLeading) {
+                    Text("样片  /  01–03").font(.caption2.monospaced().weight(.medium))
+                        .padding(.vertical, 4).padding(.horizontal, 8)
+                        .background(.black.opacity(0.65), in: Capsule()).padding(12)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("三联样片。驶过海岸的电车、海风里的回眸、日落时的冲浪者。")
+            } else {
+                LinearGradient(colors: [Darkroom.amber.opacity(0.16), Darkroom.canvas],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                    .overlay { PrintMark().fill(Darkroom.amber).frame(width: 36, height: 56) }
+                    .accessibilityHidden(true)
             }
-            .overlay(alignment: .bottomLeading) {
-                Text("样片  /  01–03").font(.caption2.monospaced().weight(.medium))
-                    .padding(.vertical, 4).padding(.horizontal, 8)
-                    .background(.black.opacity(0.65), in: Capsule()).padding(12)
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("三联样片。驶过海岸的电车、海风里的回眸、日落时的冲浪者。")
         }
+        .task {
+            guard frames == nil, let samples = await Self.decode(), !Task.isCancelled else { return }
+            frames = samples
+        }
+    }
+
+    /// Coast.jpg is a loose 2 × 3 contact sheet. Decode once, then crop in source
+    /// pixels so fill scaling can never expose the frames in the right column.
+    @concurrent
+    private static func decode() async -> [CGImage]? {
+        guard !Task.isCancelled,
+              let url = Bundle.main.url(forResource: "Coast", withExtension: "jpg"),
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let sheet = CGImageSourceCreateImageAtIndex(source, 0, [
+                  kCGImageSourceShouldCache: true,
+                  kCGImageSourceShouldCacheImmediately: true
+              ] as CFDictionary),
+              sheet.width >= 4, sheet.height >= 6 else { return nil }
+
+        var frames: [CGImage] = []
+        for row in 0..<3 {
+            // Round inwards where the 1,024-pixel height crosses a row boundary.
+            let top = (row * sheet.height + 2) / 3
+            let bottom = ((row + 1) * sheet.height) / 3
+            let rect = CGRect(x: 0, y: top, width: sheet.width / 2 - 1, height: bottom - top)
+            guard !Task.isCancelled, let frame = sheet.cropping(to: rect) else { return nil }
+            frames.append(frame)
+        }
+        return frames
     }
 }
 

@@ -7,7 +7,8 @@ import SwiftUI
 struct Receipt: View {
     let room: Room
     let edit: PrintEdit
-    let save: () -> Void
+    enum Action { case save, share }
+    let request: (Action) -> Void
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -50,12 +51,16 @@ struct Receipt: View {
                 }
                 Text(edit.layout == .best ? "时间从原片动态开始算起。" : "由多个真实时刻合成。时间从每段原片的动态开始算起。")
                     .font(.footnote)
-                if !room.saved && !room.pending {
-                    Button(action: save) {
-                        Label("保存实况到照片", systemImage: "square.and.arrow.down")
+                if !room.pending {
+                    let saved = room.saved
+                    Button { request(saved ? .share : .save) } label: {
+                        Label(saved ? "分享实况照片" : "保存实况到照片",
+                              systemImage: saved ? "square.and.arrow.up" : "square.and.arrow.down")
                             .font(.headline).frame(maxWidth: .infinity, minHeight: 48)
                             .foregroundStyle(.white).background(Darkroom.canvas, in: Capsule())
-                    }.disabled(room.live == nil || room.saving || room.closing)
+                    }
+                    .disabled(room.live == nil || room.saving || room.closing)
+                    .accessibilityIdentifier(saved ? "receipt.share" : "receipt.save")
                 }
                 Button { dismiss() } label: {
                     Text("收好小票").font(.body.weight(.medium)).frame(maxWidth: .infinity, minHeight: 44)

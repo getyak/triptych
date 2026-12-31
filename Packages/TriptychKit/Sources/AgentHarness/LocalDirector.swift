@@ -10,10 +10,71 @@ public enum DirectionFailure: Error {
 /// A single job visits one video at a time. Frames, Vision observations and
 /// camera-motion estimates never leave this process or outlive the clip.
 public actor LocalDirector {
+    private struct FocusSample {
+        let movie: URL
+        let ticks: Int64
+        let area: CGRect?
+    }
+    private var focusCache: [FocusSample] = []
+    private var focusRevision = UUID()
+
     public init() {}
+
+    public func clearFocusCache() {
+        focusRevision = UUID()
+        focusCache.removeAll()
+    }
+
+    /// Only an explicit frame adjustment changes the automatic attention crop.
+    /// User times are on the same 60 kHz track-relative clock as the renderer.
+    public func reframed(_ direction: Direction, for edit: PrintEdit, pairs: [LivePair]) async throws -> Direction {
+        try Task.checkCancellation()
+        guard pairs.count == direction.shots.count,
+              edit.layout.slots.contains(edit.indices.count),
+              Set(edit.indices).count == edit.indices.count,
+              edit.indices.allSatisfy(pairs.indices.contains),
+              edit.peaks.keys.allSatisfy(edit.indices.contains) else { throw ImportFailure.unavailable }
+        let revision = focusRevision
+        let deadline = ContinuousClock.now.advanced(by: .seconds(15))
+        var updates: [(index: Int, area: CGRect?)] = []
+        var samples: [FocusSample] = []
+        for index in edit.indices {
+            let shot = direction.shots[index]
+            guard let peak = edit.peaks[index], shot.protectedArea == nil else { continue }
+            guard peak.isFinite, peak >= 0.9, peak <= shot.duration - 0.9 else { throw ImportFailure.unavailable }
+            let movie = pairs[index].movie
+            let time = CMTime(seconds: peak, preferredTimescale: CMTimeScale(Timeline.timeScale))
+            let sample: FocusSample
+            if let cached = focusCache.first(where: { $0.movie == movie && $0.ticks == time.value }) {
+                sample = cached
+            } else {
+                try Self.check(deadline)
+                let image = try await Self.manualFrame(movie, at: time)
+                guard focusRevision == revision else { throw CancellationError() }
+                try Self.check(deadline)
+                let area = try await Self.attention(in: image, deadline: deadline)
+                guard focusRevision == revision else { throw CancellationError() }
+                sample = FocusSample(movie: movie, ticks: time.value, area: area)
+            }
+            samples.append(sample)
+            updates.append((index, sample.area))
+        }
+
+        // Publish only a complete, uncancelled batch. Cache two full contact
+        // sheets of geometry, including negative results, never media buffers.
+        try Task.checkCancellation()
+        for sample in samples {
+            focusCache.removeAll { $0.movie == sample.movie && $0.ticks == sample.ticks }
+            focusCache.append(sample)
+        }
+        let capacity = 2 * PrintLayout.contact.slots.upperBound
+        if focusCache.count > capacity { focusCache.removeFirst(focusCache.count - capacity) }
+        return direction.applyingFocus(updates)
+    }
 
     public func develop(_ pairs: [LivePair], progress: @Sendable (Double) -> Void) async throws -> Direction {
         try Task.checkCancellation()
+        clearFocusCache()
         guard Journey.size.contains(pairs.count) else { throw ImportFailure.count(pairs.count) }
         guard Set(pairs.map(\.identifier)).count == pairs.count else { throw ImportFailure.duplicate }
         let deadline = ContinuousClock.now.advanced(by: .seconds(90))
@@ -44,14 +105,7 @@ public actor LocalDirector {
     ) async throws -> Moment {
         try Self.check(deadline)
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
-        guard let video = try await asset.loadTracks(withMediaType: .video).first else {
-            throw ImportFailure.unavailable
-        }
-        let duration = try await asset.load(.duration)
-        let track = try await video.load(.timeRange)
-        let range = CMTimeRange(start: .zero, duration: duration).intersection(track)
-        guard range.isValid, range.start.isNumeric, range.duration.isNumeric,
-              range.duration.seconds >= 1.8 else { throw ImportFailure.unavailable }
+        let range = try await Self.videoRange(asset)
         let hasAudio: Bool
         if let audio = try await asset.loadTracks(withMediaType: .audio).first {
             let (enabled, volume, audioRange) = try await audio.load(.isEnabled, .preferredVolume, .timeRange)
@@ -74,11 +128,7 @@ public actor LocalDirector {
             sampleTimes.append(center + Double(step) / 6)
         }
         let times = Set(sampleTimes.map { CMTime(seconds: $0, preferredTimescale: scale).value })
-        let generator = AVAssetImageGenerator(asset: asset)
-        generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = CGSize(width: 384, height: 384)
-        generator.requestedTimeToleranceBefore = .zero
-        generator.requestedTimeToleranceAfter = .zero
+        let generator = Self.generator(for: asset)
         defer { generator.cancelAllCGImageGeneration() }
 
         var union = CGRect.null
@@ -116,18 +166,56 @@ public actor LocalDirector {
         // placement inside the available crop only, never replaces a person.
         var focalArea: CGRect?
         if union.isNull, let selectedFrame {
-            let attention = try? await GenerateAttentionBasedSaliencyImageRequest().perform(on: selectedFrame)
-            try Self.check(deadline)
-            if let strongest = attention?.salientObjects.first, strongest.confidence >= 0.4 {
-                let area = strongest.boundingBox.verticallyFlipped().cgRect.intersection(SubjectProtection.canvas)
-                if !area.isEmpty && area.width * area.height >= 0.035 { focalArea = area }
-            }
+            focalArea = try await Self.attention(in: selectedFrame, deadline: deadline)
         }
         return Moment(peak: winner.pts, duration: length, cover: cover,
                       protectedArea: union.isNull ? nil : union, hasAudio: hasAudio,
                       score: winner.score, prefersPortrait: portrait && !union.isNull && union.height > 0.5,
                       focalArea: focalArea, people: winner.people, brightness: winner.brightness,
                       fingerprint: winner.fingerprint)
+    }
+
+    private static func videoRange(_ asset: AVAsset) async throws -> CMTimeRange {
+        guard let video = try await asset.loadTracks(withMediaType: .video).first else {
+            throw ImportFailure.unavailable
+        }
+        try Task.checkCancellation()
+        let duration = try await asset.load(.duration)
+        try Task.checkCancellation()
+        let track = try await video.load(.timeRange)
+        let range = CMTimeRange(start: .zero, duration: duration).intersection(track)
+        guard range.isValid, range.start.isNumeric, range.duration.isNumeric,
+              range.duration.seconds >= 1.8 else { throw ImportFailure.unavailable }
+        return range
+    }
+
+    private static func generator(for asset: AVAsset) -> AVAssetImageGenerator {
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 384, height: 384)
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        return generator
+    }
+
+    static func manualFrame(_ movie: URL, at time: CMTime) async throws -> CGImage {
+        let asset = AVURLAsset(url: movie, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        let range = try await videoRange(asset)
+        try Task.checkCancellation()
+        guard time.isNumeric, time >= .zero, time < range.duration else { throw ImportFailure.unavailable }
+        let generator = generator(for: asset)
+        defer { generator.cancelAllCGImageGeneration() }
+        let frame = try await generator.image(at: range.start + time)
+        try Task.checkCancellation()
+        return frame.image
+    }
+
+    private static func attention(in frame: CGImage, deadline: ContinuousClock.Instant) async throws -> CGRect? {
+        let attention = try? await GenerateAttentionBasedSaliencyImageRequest().perform(on: frame)
+        try check(deadline)
+        guard let strongest = attention?.salientObjects.first, strongest.confidence >= 0.4 else { return nil }
+        let area = strongest.boundingBox.verticallyFlipped().cgRect.intersection(SubjectProtection.canvas)
+        return !area.isEmpty && area.width * area.height >= 0.035 ? area : nil
     }
 
     private static func coverTime(asset: AVAsset, range: CMTimeRange) async throws -> Double? {

@@ -30,7 +30,8 @@ public struct Moment: Sendable {
 }
 
 public struct Direction: Sendable {
-    public let shots: [Moment]
+    public private(set) var shots: [Moment]
+    private let automaticShots: [Moment]
     private let boards: [PrintLayout: [Int]]
     private let ranked: [Int]
     private let scene: [Int]
@@ -47,6 +48,17 @@ public struct Direction: Sendable {
             let candidate = ranked[(position + offset) % ranked.count]
             return scene[index] == scene[candidate] ? candidate : nil
         }
+    }
+
+    // Each edit starts with the original focus, including when undoing the
+    // previous edit. The verified boards and scene membership stay identical.
+    func applyingFocus(_ updates: [(index: Int, area: CGRect?)]) -> Direction {
+        var result = self
+        result.shots = automaticShots
+        for (index, area) in updates where automaticShots[index].protectedArea == nil {
+            result.shots[index].focalArea = area
+        }
+        return result
     }
 
     init(shots: [Moment]) throws {
@@ -95,6 +107,7 @@ public struct Direction: Sendable {
         }
         self.scene = membership
         self.shots = shots
+        self.automaticShots = shots
         self.ranked = ranked
         self.boards = boards
     }

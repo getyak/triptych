@@ -194,10 +194,103 @@ import Testing
 extension LocalDirectorTests {
     @Test(arguments: [true, false])
     func picksRealDetailedFrameWithRoomForMotion(withMarker: Bool) async throws {
-        let root = ProcessInfo.processInfo.environment["DEV_ARTIFACT_DIR"].map { URL(fileURLWithPath: $0) }
-        let movie = (root ?? FileManager.default.temporaryDirectory)
-            .appendingPathComponent(UUID().uuidString).appendingPathExtension("mov")
+        let movie = movieURL()
         defer { try? FileManager.default.removeItem(at: movie) }
+        try await writeMovie(movie, withMarker: withMarker)
+        let id = try #require(ShotID(1))
+        let picked = try await LocalDirector().inspect(movie, shot: id)
+        #expect((1.6..<1.9).contains(picked.peak))
+        #expect((0...10_000).contains(picked.score))
+        #expect(!picked.hasAudio)
+        #expect(picked.cover == (withMarker ? 1.3 : nil))
+        #expect(abs(picked.duration - 3) < 0.01)
+    }
+
+    @Test func manualFrameRespectsTrackRelativeTimestamps() async throws {
+        let movie = movieURL()
+        defer { try? FileManager.default.removeItem(at: movie) }
+        // The first sample is at 0.5 s. The detailed frames sit at asset times
+        // 2.1...2.3 s, regardless of whether the track includes the empty edit.
+        try await writeMovie(movie, withMarker: false, offset: 5)
+        let track = try #require(try await AVURLAsset(url: movie).loadTracks(withMediaType: .video).first)
+        let range = try await track.load(.timeRange)
+        let scale = CMTimeScale(Timeline.timeScale)
+        let detail = CMTime(seconds: 2.2 - range.start.seconds, preferredTimescale: scale)
+        let flat = CMTime(seconds: 1, preferredTimescale: scale)
+        let first = try await LocalDirector.manualFrame(movie, at: flat)
+        let second = try await LocalDirector.manualFrame(movie, at: detail)
+        #expect(try FrameFeatures(first).detail < FrameFeatures(second).detail)
+    }
+
+    @Test func reframingUpdatesOnlyManualFocusAndRestoresOnUndo() async throws {
+        let movie = movieURL()
+        defer { try? FileManager.default.removeItem(at: movie) }
+        try await writeMovie(movie, withMarker: false)
+        let pairs = try (0..<3).map { i in
+            try LivePair(still: movie.appendingPathExtension("jpg"),
+                         movie: i == 2 ? movie : movie.appendingPathExtension("absent"),
+                         identifier: String(i))
+        }
+        var original = shot(8900, hash: .max)
+        let stale = CGRect(x: 0.22, y: 0.16, width: 0.19, height: 0.2)
+        original.focalArea = stale
+        let inputs = [portrait(8000, hash: 0), shot(7200, hash: 0x5555555555555555), original]
+        let direction = try Direction(shots: inputs)
+        let order = Dictionary(uniqueKeysWithValues: PrintLayout.allCases.map { ($0, direction.indices(for: $0)) })
+        var session = try PrintSession(order: order, count: inputs.count)
+        session.select(.contact)
+        // A protected frame and an untouched frame must not trigger any decode.
+        session.setPeak(1, slot: 0, duration: 2.4)
+        session.setPeak(1, slot: 2, duration: 3)
+        let director = LocalDirector()
+        let adjusted = try await director.reframed(direction, for: session.current, pairs: pairs)
+        #expect(adjusted.shots[2].focalArea != stale)
+        #expect(direction.shots[2].focalArea == stale)
+        #expect(adjusted.shots[0].protectedArea == SubjectProtection.canvas)
+        #expect(adjusted.shots.map(\.prefersPortrait) == inputs.map(\.prefersPortrait))
+        #expect(adjusted.shots.map(\.score) == inputs.map(\.score))
+        #expect(adjusted.shots.map(\.peak) == inputs.map(\.peak))
+        #expect(PrintRecipe(session.current, in: adjusted) != PrintRecipe(session.current, in: direction))
+        for layout in PrintLayout.allCases {
+            #expect(adjusted.indices(for: layout) == direction.indices(for: layout))
+        }
+        var undo = session
+        undo.undo()
+        let restored = try await director.reframed(adjusted, for: undo.current, pairs: pairs)
+        #expect(restored.shots[2].focalArea == stale)
+
+        // Without the source, only the original movie and tick can hit.
+        try FileManager.default.removeItem(at: movie)
+        session.setMood(.analog)
+        session.setPeak(1.000001, slot: 2, duration: 3)
+        let repeated = try await director.reframed(direction, for: session.current, pairs: pairs)
+        #expect(repeated.shots[2].focalArea == adjusted.shots[2].focalArea)
+        let edit = session.current
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await director.reframed(direction, for: edit, pairs: pairs)
+        }
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
+        await #expect(throws: (any Error).self) {
+            try await director.reframed(direction, for: edit, pairs: Array(pairs.reversed()))
+        }
+        session.setPeak(1.1, slot: 2, duration: 3)
+        await #expect(throws: (any Error).self) {
+            try await director.reframed(direction, for: session.current, pairs: pairs)
+        }
+        await director.clearFocusCache()
+        await #expect(throws: (any Error).self) {
+            try await director.reframed(direction, for: edit, pairs: pairs)
+        }
+    }
+
+    private func movieURL() -> URL {
+        let root = ProcessInfo.processInfo.environment["DEV_ARTIFACT_DIR"].map { URL(fileURLWithPath: $0) }
+        return (root ?? FileManager.default.temporaryDirectory)
+            .appendingPathComponent(UUID().uuidString).appendingPathExtension("mov")
+    }
+
+    private func writeMovie(_ movie: URL, withMarker: Bool, offset: Int64 = 0) async throws {
         let size = 192
         let writer = try AVAssetWriter(outputURL: movie, fileType: .mov)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
@@ -230,7 +323,7 @@ extension LocalDirectorTests {
             item.identifier = AVMetadataIdentifier(rawValue: key)
             item.dataType = kCMMetadataBaseDataType_SInt8 as String
             item.value = NSNumber(value: Int8(-1))
-            let range = CMTimeRange(start: CMTime(value: 13, timescale: 10),
+            let range = CMTimeRange(start: CMTime(value: offset + 13, timescale: 10),
                                     duration: CMTime(value: 1, timescale: 10))
             try await metadata.append(AVTimedMetadataGroup(items: [item], timeRange: range))
             metadata.finish()
@@ -250,18 +343,11 @@ extension LocalDirectorTests {
                     }
                 }
             }
-            try await receiver.append(CVReadOnlyPixelBuffer(pixels), with: CMTime(value: Int64(n), timescale: 10))
+            try await receiver.append(CVReadOnlyPixelBuffer(pixels), with: CMTime(value: offset + Int64(n), timescale: 10))
         }
         receiver.finish()
-        writer.endSession(atSourceTime: CMTime(value: 3, timescale: 1))
+        writer.endSession(atSourceTime: CMTime(value: offset + 30, timescale: 10))
         await writer.finishWriting()
         try #require(writer.status == .completed)
-        let id = try #require(ShotID(1))
-        let picked = try await LocalDirector().inspect(movie, shot: id)
-        #expect((1.6..<1.9).contains(picked.peak))
-        #expect((0...10_000).contains(picked.score))
-        #expect(!picked.hasAudio)
-        #expect(picked.cover == (withMarker ? 1.3 : nil))
-        #expect(abs(picked.duration - 3) < 0.01)
     }
 }

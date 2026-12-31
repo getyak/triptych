@@ -130,7 +130,18 @@ public struct Direction: Sendable {
             if da != db { return da < db }
             return shots[a].score > shots[b].score
         }) {
-            return [alternate, lead, opening]
+            // Avoid using the same establishing frame in every print. A
+            // strong nearby detail can carry the small supporting panel.
+            let support = shots.indices.filter { i in
+                i != alternate && !story.contains(i) && !shots[i].people
+                    && !shots[i].prefersPortrait && shots[i].score >= threshold
+                    && ![opening, lead, closing, alternate].contains(where: { shots[i].matches(shots[$0]) })
+            }.max { a, b in
+                let aValue = shots[a].score - 160 * abs(a - alternate)
+                let bValue = shots[b].score - 160 * abs(b - alternate)
+                return aValue < bValue
+            }
+            return [alternate, lead, support ?? opening]
         }
         // Keep the protected lead in the second, upright slot. The promoted
         // scene's frame and audio stay together.
@@ -204,6 +215,6 @@ public struct PrintRecipe: Sendable, Codable, Equatable {
             return Frame(time: edit.peaks[index] ?? shot.peak, bounds: shot.protectedArea,
                          sound: shot.hasAudio, tall: shot.prefersPortrait, focus: shot.focalArea)
         }
-        self.recipeVersion = 4
+        self.recipeVersion = 5
     }
 }

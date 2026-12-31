@@ -89,8 +89,8 @@ struct FilmTests {
             let tile = sheet[index]
             #expect(abs(tile.width / tile.height - 9.0 / 16) < 0.004)
         }
-        #expect(sheet[0].maxX + 20 == sheet[1].minX)
-        #expect(sheet[2].maxX + 20 == sheet[3].minX)
+        #expect(sheet[0].maxX + 12 == sheet[1].minX)
+        #expect(sheet[2].maxX + 12 == sheet[3].minX)
         let hero = PrintGeometry.frames(.hero, count: 3, tall: [1])
         #expect(abs(hero[1].width / hero[1].height - 9.0 / 16) < 0.004)
         #expect(hero[0].height == 1920)
@@ -122,7 +122,7 @@ struct FilmTests {
             }
         }
         #expect(PrintGeometry.frames(.hero, count: 3).first?.height == 1150)
-        #expect(PrintGeometry.frames(.contact, count: 5).last?.width == 1064)
+        #expect(PrintGeometry.frames(.contact, count: 5).last?.width == 1072)
     }
 
     @Test func alignsUsingActualFramesAndNeverExtrapolates() throws {

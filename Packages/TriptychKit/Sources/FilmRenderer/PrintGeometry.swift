@@ -95,15 +95,15 @@ public enum PrintGeometry {
                 } else {
                     let left = tall.contains(cells.count)
                     let right = tall.contains(cells.count + 1)
-                    // Account for 8px paper on each side before snapping the
+                    // Account for 4px paper on each side before snapping the
                     // protected column to even pixels in the video plane.
-                    let narrow = ((row.height - 16) * 9 / 32).rounded() * 2 + 16
+                    let narrow = ((row.height - 8) * 9 / 32).rounded() * 2 + 8
                     let split = left == right ? 538 : (left ? narrow : 1076 - narrow)
                     cells.append(CGRect(x: 0, y: row.minY, width: split, height: row.height))
                     cells.append(CGRect(x: split + 4, y: row.minY, width: 1076 - split, height: row.height))
                 }
             }
-            return cells.map { $0.insetBy(dx: 8, dy: 8) }
+            return cells.map { $0.insetBy(dx: 4, dy: 4) }
         }
     }
 

@@ -49,7 +49,7 @@ import Testing
         var session = try PrintSession(order: order, count: shots.count)
         session.select(.hero)
         let hero = session.current.indices
-        #expect(hero == [2, 1, 0])
+        #expect(hero == [2, 1, 4])
         #expect(!direction.shots[hero[0]].hasAudio)
         #expect(direction.shots[hero[1]].protectedArea == SubjectProtection.canvas)
         #expect(direction.indices(for: .best) == [0])

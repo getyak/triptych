@@ -1,3 +1,4 @@
+import AgentHarness
 import Foundation
 import MediaEngine
 
@@ -54,6 +55,6 @@ actor ProofFiles {
 
 struct Draft: Codable, Sendable {
     var session: PrintSession
-    var saved: [PrintLayout: PrintEdit] = [:]
-    var pending: PrintEdit?
+    var saved: [PrintLayout: PrintRecipe] = [:]
+    var pending: PrintRecipe?
 }

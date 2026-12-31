@@ -31,6 +31,7 @@ public struct Direction: Sendable {
     public let shots: [Moment]
     private let boards: [PrintLayout: [Int]]
     private let ranked: [Int]
+    private let scene: [Int]
 
     /// Zero-based input indices in visual order (the first Hero is the lead).
     public func indices(for layout: PrintLayout) -> [Int] {
@@ -42,7 +43,7 @@ public struct Direction: Sendable {
         // Continue after the displayed shot so repeated taps can reach every match.
         return (1..<ranked.count).compactMap { offset in
             let candidate = ranked[(position + offset) % ranked.count]
-            return shots[index].matches(shots[candidate]) ? candidate : nil
+            return scene[index] == scene[candidate] ? candidate : nil
         }
     }
 
@@ -55,8 +56,12 @@ public struct Direction: Sendable {
         }
         var scenes: [Int] = []
         var repeats: [Int] = []
+        // Similarity is not transitive. Assign each shot once to the first
+        // matching representative so that swapping never drifts to a new group.
+        var membership = Array(shots.indices)
         for index in ranked {
-            if scenes.contains(where: { shots[index].matches(shots[$0]) }) {
+            if let first = scenes.first(where: { shots[index].matches(shots[$0]) }) {
+                membership[index] = first
                 repeats.append(index)
             } else {
                 scenes.append(index)
@@ -86,6 +91,7 @@ public struct Direction: Sendable {
             )
             boards[cut.layout] = cut.shots.map { $0.index - 1 }
         }
+        self.scene = membership
         self.shots = shots
         self.ranked = ranked
         self.boards = boards
@@ -126,5 +132,28 @@ private extension Moment {
     var margin: Int {
         guard feasible else { return 0 }
         return Int(min(1, min(peak, duration - peak) / 1.2) * 10_000)
+    }
+}
+
+/// Dependencies of a finished print. Only normalized crop bounds, frame times and
+/// sound availability travel with the edit. No images, scene hashes or Photos IDs.
+public struct PrintRecipe: Sendable, Codable, Equatable {
+    private struct Frame: Sendable, Codable, Equatable {
+        let time: Double
+        let bounds: CGRect?
+        let sound: Bool
+    }
+    private let edit: PrintEdit
+    private let frames: [Frame]
+    private let recipeVersion: Int
+
+    public init?(_ edit: PrintEdit, in direction: Direction) {
+        guard edit.indices.allSatisfy(direction.shots.indices.contains) else { return nil }
+        self.edit = edit
+        self.frames = edit.indices.map { index in
+            let shot = direction.shots[index]
+            return Frame(time: edit.peaks[index] ?? shot.peak, bounds: shot.protectedArea, sound: shot.hasAudio)
+        }
+        self.recipeVersion = 1
     }
 }

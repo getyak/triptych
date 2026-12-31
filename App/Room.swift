@@ -44,8 +44,8 @@ final class Room {
     var count: Int { roll?.pairs.count ?? 0 }
     var edit: PrintEdit? { draft?.session.current }
     var saved: Bool {
-        guard let edit else { return false }
-        return draft?.saved[edit.layout] == edit
+        guard let edit, let direction, let recipe = PrintRecipe(edit, in: direction) else { return false }
+        return draft?.saved[edit.layout] == recipe
     }
     var soundSlot: Int? {
         guard let edit, let direction else { return nil }
@@ -320,16 +320,17 @@ final class Room {
 
     func save() {
         guard !saving, !saved, !pending, !busy, !closing, live != nil,
-              let pair, let roll, let edit, var copy = draft else { return }
+              let pair, let roll, let edit, let direction, let recipe = PrintRecipe(edit, in: direction),
+              var copy = draft else { return }
         playing = false
         saving = true
         Task {
             defer { saving = false }
-            copy.pending = edit
+            copy.pending = recipe
             do {
                 try await files.record(copy, id: roll.id)
                 try await library.save(pair)
-                copy.saved[edit.layout] = edit
+                copy.saved[edit.layout] = recipe
                 dial.fire(.saved)
             } catch { notify(error) }
             copy.pending = nil
@@ -340,9 +341,9 @@ final class Room {
     }
 
     func resolveSave(alreadySaved: Bool) {
-        guard let roll, var copy = draft, let edit = copy.pending, !saving, !closing else { return }
+        guard let roll, var copy = draft, let edit, let recipe = copy.pending, !saving, !closing else { return }
         copy.pending = nil
-        if alreadySaved { copy.saved[edit.layout] = edit }
+        if alreadySaved { copy.saved[edit.layout] = recipe }
         saving = true
         Task {
             defer { saving = false }

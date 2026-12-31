@@ -44,6 +44,18 @@ import Testing
         #expect(direction.alternatives(for: Int.min).isEmpty)
     }
 
+    @Test func aSceneKeepsItsOriginalRepresentativeWhenMatchesAreNotTransitive() throws {
+        let shots = [shot(8_300), shot(8_200, hash: 0x3ff), shot(8_100, hash: 0xffc00),
+                     shot(8_000, hash: .max)]
+        let direction = try Direction(shots: shots)
+        var displayed = 0
+        for expected in [1, 2, 0, 1, 2, 0, 1, 2, 0, 1] {
+            displayed = try #require(direction.alternatives(for: displayed).first)
+            #expect(displayed == expected)
+        }
+        #expect(direction.alternatives(for: 3).isEmpty)
+    }
+
     @Test func repeatedSwapsCycleEverySimilarShotInRankOrder() throws {
         // 3 → 0 → 2 → 3. Unrelated shot 1 ranks second globally.
         let shots = [shot(8_800, hash: 1), shot(8_900, hash: .max),
@@ -60,6 +72,23 @@ import Testing
             let changed = session.replace(slot: 0, alternatives: alternatives)
             #expect(changed)
             #expect(session.current.indices == [next])
+        }
+    }
+
+    @Test func savedStateIncludesTheAutomaticMomentAndActualFraming() throws {
+        let first = try Direction(shots: [shot(8500), shot(7600), shot(7500)])
+        let order = Dictionary(uniqueKeysWithValues: PrintLayout.allCases.map { ($0, first.indices(for: $0)) })
+        var session = try PrintSession(order: order, count: 3)
+        session.select(.best)
+        let edit = session.current
+        let recipe = try #require(PrintRecipe(edit, in: first))
+        let restored = try JSONDecoder().decode(PrintRecipe.self, from: JSONEncoder().encode(recipe))
+        #expect(restored == recipe)
+        for (peak, area) in [(1.2, nil as CGRect?), (1.5, SubjectProtection.canvas)] {
+            let changed = Moment(peak: peak, duration: 3, cover: nil, protectedArea: area,
+                                 hasAudio: false, score: 8500, people: false, brightness: 128, fingerprint: 0)
+            let recomputed = try Direction(shots: [changed, shot(7600), shot(7500)])
+            #expect(PrintRecipe(edit, in: recomputed) != restored)
         }
     }
 

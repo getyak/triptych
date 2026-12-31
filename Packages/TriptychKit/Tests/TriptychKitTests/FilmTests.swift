@@ -1,11 +1,75 @@
 import AVFoundation
 import CoreImage
 import Foundation
+import Metal
 import MediaEngine
 import Testing
 @testable import FilmRenderer
 
 struct FilmTests {
+    @Test func metalAndSoftwareGrainAreIdentical() throws {
+        guard let gpu = MTLCreateSystemDefaultDevice() else { return }
+        let actual = try #require(Emulsion.metal(gpu))
+        let expected = Emulsion.software()
+        #expect(actual.count == 2048 * 2048)
+        let same = actual == expected
+        #expect(same)
+    }
+
+    @Test func filmHasStableCoverGrainWithoutARepeatingGrid() throws {
+        let lab = FilmLab()
+        let flat = CIImage(color: CIColor(red: 0.3, green: 0.3, blue: 0.3)).cropped(to: PrintGeometry.canvas)
+        let pair = try LivePair(still: URL(fileURLWithPath: "/sample.jpg"),
+                                movie: URL(fileURLWithPath: "/sample.mov"), identifier: "sample")
+        let shot = Exposure(pair: pair, peak: 1.5, protectedArea: nil)
+        func strip(_ phase: Int) throws -> [UInt8] {
+            let image = try lab.image([flat], frames: [PrintGeometry.canvas], exposures: [shot],
+                                      mood: .analog, phase: phase, halo: false)
+            var output = [UInt8](repeating: 0, count: 1024 * 4)
+            lab.context.render(image, toBitmap: &output, rowBytes: output.count,
+                               bounds: CGRect(x: 0, y: 128, width: 1024, height: 1),
+                               format: .RGBA8, colorSpace: FilmLab.paper)
+            return stride(from: 0, to: output.count, by: 4).map { output[$0] }
+        }
+        let first = try strip(0)
+        let second = try strip(1)
+        let duplicate = try strip(0)
+        #expect(first == duplicate)
+        #expect(first != second)
+        let delta = zip(first.prefix(512), first.suffix(512)).filter { $0 != $1 }.count
+        #expect(delta > 310)
+        let average = Double(first.reduce(0) { $0 + Int($1) }) / Double(first.count)
+        let deviation = first.reduce(0.0) { $0 + pow(Double($1) - average, 2) } / Double(first.count)
+        #expect(deviation > 1 && deviation < 36)
+    }
+
+    @Test func portraitCanUseASafeIntermediateZoomWithoutClipping() throws {
+        let source = CGRect(x: 0, y: 0, width: 540, height: 960)
+        let slot = CGRect(x: 0, y: 0, width: 1080, height: 636)
+        let protected = CGRect(x: 0.1, y: 0, width: 0.9, height: 0.45)
+        let transform = try PrintGeometry.placement(source: source, slot: slot, protectedArea: protected)
+        let person = CGRect(x: 54, y: 528, width: 486, height: 432)
+        #expect(slot.contains(person.applying(transform)))
+        #expect(source.applying(transform).width > 700)
+        #expect(transform.a == transform.d)
+        let all = try PrintGeometry.placement(source: source, slot: slot, protectedArea: .init(x: 0, y: 0, width: 1, height: 1))
+        #expect(slot.contains(source.applying(all)))
+    }
+
+    @Test func portraitPanelsKeepStoryOrderAndFourPixelSeams() {
+        let opening = PrintGeometry.frames(.triptych, count: 3, tall: [1])
+        #expect(opening[0].maxX + 4 == opening[1].minX)
+        #expect(opening[1].maxY + 4 == opening[2].minY)
+        #expect(abs(opening[1].width / opening[1].height - 9.0 / 16) < 0.001)
+        let closing = PrintGeometry.frames(.triptych, count: 3, tall: [2])
+        #expect(closing[0].maxY + 4 == closing[1].minY)
+        #expect(closing[1].maxX + 4 == closing[2].minX)
+        #expect(closing[2].maxY == 1920)
+        let hero = PrintGeometry.frames(.hero, count: 3, tall: [0])
+        #expect(hero[0].height == 1436)
+        #expect(hero[0].maxY + 4 == hero[1].minY)
+    }
+
     @Test func templatesStayInsideEvenPixelBoundaries() {
         let page = CGRect(x: 0, y: 0, width: 1080, height: 1920)
         for layout in PrintLayout.allCases {

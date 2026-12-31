@@ -15,7 +15,10 @@ public struct Exposure: Sendable {
     /// Union of all protected subjects in the clip, normalized to 0 ... 1.
     public let protectedArea: CGRect?
 
-    public init(pair: LivePair, peak: Double, protectedArea: CGRect?) {
+    public let prefersPortrait: Bool
+
+    public init(pair: LivePair, peak: Double, protectedArea: CGRect?, prefersPortrait: Bool = false) {
+        self.prefersPortrait = prefersPortrait
         self.pair = pair
         self.peak = peak
         self.protectedArea = protectedArea
@@ -26,7 +29,7 @@ public enum PrintGeometry {
     static let canvas = CGRect(x: 0, y: 0, width: 1080, height: 1920)
 
     /// Top-left coordinates in output pixels, ordered the same as the exposures.
-    public static func frames(_ layout: PrintLayout, count: Int) -> [CGRect] {
+    public static func frames(_ layout: PrintLayout, count: Int, tall: Set<Int> = []) -> [CGRect] {
         guard layout.slots.contains(count) else { return [] }
         let strips = [
             CGRect(x: 0, y: 0, width: 1080, height: 638),
@@ -34,8 +37,31 @@ public enum PrintGeometry {
             CGRect(x: 0, y: 1282, width: 1080, height: 638)
         ]
         switch layout {
-        case .triptych: return strips
+        case .triptych:
+            // Preserve the story order. A full-height subject in a narrow strip
+            // otherwise occupies only a third of the canvas width.
+            if tall.contains(0) || tall.contains(1) {
+                return [
+                    CGRect(x: 0, y: 0, width: 538, height: 956),
+                    CGRect(x: 542, y: 0, width: 538, height: 956),
+                    CGRect(x: 0, y: 960, width: 1080, height: 960)
+                ]
+            } else if tall.contains(2) {
+                return [
+                    CGRect(x: 0, y: 0, width: 1080, height: 960),
+                    CGRect(x: 0, y: 964, width: 538, height: 956),
+                    CGRect(x: 542, y: 964, width: 538, height: 956)
+                ]
+            }
+            return strips
         case .hero:
+            if tall.contains(0) {
+                return [
+                    CGRect(x: 0, y: 0, width: 1080, height: 1436),
+                    CGRect(x: 0, y: 1440, width: 538, height: 480),
+                    CGRect(x: 542, y: 1440, width: 538, height: 480)
+                ]
+            }
             return [
                 CGRect(x: 0, y: 0, width: 1080, height: 1150),
                 CGRect(x: 0, y: 1154, width: 538, height: 766),
@@ -76,18 +102,27 @@ public enum PrintGeometry {
                              y: source.minY + (1 - area.maxY) * source.height,
                              width: area.width * source.width, height: area.height * source.height)
             let margin = min(slot.width, slot.height) * 0.04
-            let minX = max(slot.maxX - source.maxX * scale, slot.minX + margin - box.minX * scale)
-            let maxX = min(slot.minX - source.minX * scale, slot.maxX - margin - box.maxX * scale)
-            let minY = max(slot.maxY - source.maxY * scale, slot.minY + margin - box.minY * scale)
-            let maxY = min(slot.minY - source.minY * scale, slot.maxY - margin - box.maxY * scale)
-            if minX <= maxX && minY <= maxY {
-                dx = min(max(dx, minX), maxX)
-                dy = min(max(dy, minY), maxY)
-            } else {
-                scale = min(sx, sy)
-                dx = slot.midX - source.midX * scale
-                dy = slot.midY - source.midY * scale
+            let fit = min(sx, sy)
+            // There is a continuum between fit and fill. Use the largest zoom
+            // that leaves the whole protected union in frame. Very wide groups
+            // already touching both edges keep their original framing.
+            let safeX = area.width >= 0.9 ? sx : (slot.width - margin * 2) / box.width
+            let safeY = area.height >= 0.9 ? sy : (slot.height - margin * 2) / box.height
+            scale = max(fit, min(scale, safeX, safeY))
+            func offset(_ origin: CGFloat, _ length: CGFloat, _ near: CGFloat, _ far: CGFloat,
+                        _ lower: CGFloat, _ upper: CGFloat) -> CGFloat {
+                let size = length * scale
+                let center = (lower + upper - size) / 2 - origin * scale
+                guard size > upper - lower else { return center }
+                // At a source edge the available headroom can be less than 4%.
+                let start = lower + min(margin, (near - origin) * scale) - near * scale
+                let end = upper - min(margin, (origin + length - far) * scale) - far * scale
+                let lo = max(upper - (origin + length) * scale, start)
+                let hi = min(lower - origin * scale, end)
+                return min(max(center, lo), hi)
             }
+            dx = offset(source.minX, source.width, box.minX, box.maxX, slot.minX, slot.maxX)
+            dy = offset(source.minY, source.height, box.minY, box.maxY, slot.minY, slot.maxY)
         }
         return CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: dx, ty: dy)
     }

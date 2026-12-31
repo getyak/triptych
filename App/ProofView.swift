@@ -155,6 +155,11 @@ struct ProofView: View {
         .font(.body.weight(.medium)).buttonStyle(.plain).padding(.horizontal, 16).padding(.top, 4)
     }
 
+    private var panels: [CGRect] {
+        let tall = edit.indices.indices.filter { room.direction?.shots[edit.indices[$0]].prefersPortrait == true }
+        return PrintGeometry.frames(edit.layout, count: edit.indices.count, tall: Set(tall))
+    }
+
     private var artwork: some View {
         GeometryReader { proxy in
             let scale = min(proxy.size.width / 1080, proxy.size.height / 1920)
@@ -169,7 +174,7 @@ struct ProofView: View {
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }
                 if controls && interactive {
-                    ForEach(Array(PrintGeometry.frames(edit.layout, count: edit.indices.count).enumerated()), id: \.offset) { slot, rect in
+                    ForEach(Array(panels.enumerated()), id: \.offset) { slot, rect in
                         Color.clear.contentShape(Rectangle())
                             .frame(width: scale * rect.width, height: scale * rect.height)
                             .position(x: scale * rect.midX, y: scale * rect.midY)
@@ -216,7 +221,7 @@ struct ProofView: View {
             guard controls else { room.focused = false; return }
             guard interactive, scale > 0 else { return }
             let point = CGPoint(x: value.location.x / scale, y: value.location.y / scale)
-            if let slot = PrintGeometry.frames(edit.layout, count: edit.indices.count).firstIndex(where: { $0.contains(point) }) {
+            if let slot = panels.firstIndex(where: { $0.contains(point) }) {
                 room.replace(slot)
             }
         }

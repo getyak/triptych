@@ -81,6 +81,7 @@ public actor LocalDirector {
         defer { generator.cancelAllCGImageGeneration() }
 
         var union = CGRect.null
+        var portrait = false
         var previous: FrameFeatures?
         var winner: Candidate?
         for ticks in times.sorted() {
@@ -89,6 +90,7 @@ public actor LocalDirector {
             guard target >= range.start && target < range.end else { continue }
             let frame = try await generator.image(at: target)
             try Task.checkCancellation()
+            portrait = frame.image.height > frame.image.width
             let subjects = try await SubjectProtection.inspect(frame.image)
             try Self.check(deadline)
             if let bounds = subjects.bounds { union = union.union(bounds) }
@@ -107,7 +109,8 @@ public actor LocalDirector {
         guard let winner else { throw ImportFailure.unavailable }
         return Moment(peak: winner.pts, duration: length, cover: cover,
                       protectedArea: union.isNull ? nil : union, hasAudio: hasAudio,
-                      score: winner.score, people: winner.people, brightness: winner.brightness,
+                      score: winner.score, prefersPortrait: portrait && !union.isNull && union.height > 0.5,
+                      people: winner.people, brightness: winner.brightness,
                       fingerprint: winner.fingerprint)
     }
 

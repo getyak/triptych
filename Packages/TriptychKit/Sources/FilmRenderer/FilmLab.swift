@@ -5,11 +5,12 @@ import Metal
 
 /// One Metal-backed graph for both the proof and encoded frames. This is an
 /// original SDR recipe. It needs no downloaded LUTs, fonts or film scans.
-struct FilmLab {
+final class FilmLab {
     let context: CIContext
     static let paper = CGColorSpace(name: CGColorSpace.sRGB)!
     static let video = CGColorSpace(name: CGColorSpace.itur_709)!
-    private let grain: CIImage
+    private let device: (any MTLDevice)?
+    private lazy var grain = Emulsion.image(device: device)
 
     init() {
         let options: [CIContextOption: Any] = [
@@ -17,25 +18,12 @@ struct FilmLab {
             .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!,
             .cacheIntermediates: false
         ]
-        if let device = MTLCreateSystemDefaultDevice() {
+        device = MTLCreateSystemDefaultDevice()
+        if let device {
             context = CIContext(mtlDevice: device, options: options)
         } else {
             context = CIContext(options: options)
         }
-
-        // A fixed, zero-centred texture. Using two samples gives a triangular
-        // density distribution with quieter tails than uniform white noise.
-        var state: UInt32 = 0x1f31a209
-        func random() -> Int {
-            state ^= state << 13
-            state ^= state >> 17
-            state ^= state << 5
-            return Int(state & 255)
-        }
-        let texture = Data((0..<(512 * 512)).map { _ in UInt8((random() + random()) >> 1) })
-        grain = CIImage(bitmapData: texture, bytesPerRow: 512, size: CGSize(width: 512, height: 512),
-                        format: .L8, colorSpace: nil)
-            .applyingFilter("CIAffineTile")
     }
 
     func image(_ sources: [CIImage], frames: [CGRect], exposures: [Exposure],
@@ -55,9 +43,9 @@ struct FilmLab {
             print = layer.composited(over: print)
         }
         let strength: CGFloat = switch mood {
-        case .analog: 0.075
-        case .monochrome: 0.055
-        case .night: 0.028
+        case .analog: 0.115
+        case .monochrome: 0.09
+        case .night: 0.048
         case .automatic, .clear: 0
         }
         if strength > 0 {
@@ -82,19 +70,19 @@ struct FilmLab {
             return source
         case .clear:
             base = source
-            saturation = 0.87
-            levels = [0.025, 0.29, 0.555, 0.8, 1]
-            gains = (0.992, 1.015, 1.032)
+            saturation = 0.80
+            levels = [0.045, 0.318, 0.586, 0.805, 0.989]
+            gains = (0.947, 1.022, 1.062)
         case .analog:
             base = glow ? halation(source, scale: scale) : source
             saturation = 0.91
-            levels = [0.077, 0.238, 0.516, 0.776, 0.953]
-            gains = (1.064, 1.006, 0.917)
+            levels = [0.072, 0.223, 0.511, 0.816, 0.948]
+            gains = (1.105, 1.003, 0.851)
         case .night:
             base = glow ? halation(source, scale: scale) : source
-            saturation = 0.82
-            levels = [0.028, 0.212, 0.465, 0.747, 0.945]
-            gains = (0.909, 0.984, 1.10)
+            saturation = 0.71
+            levels = [0.015, 0.155, 0.406, 0.711, 0.952]
+            gains = (0.816, 0.974, 1.155)
         case .monochrome:
             let mix = CIVector(x: 0.32, y: 0.59, z: 0.09, w: 0)
             base = source.applyingFilter("CIColorMatrix", parameters: [
@@ -135,5 +123,88 @@ struct FilmLab {
                 "inputBVector": CIVector(x: 0, y: 0, z: 0.013, w: 0)
             ])
         return ring.applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: image])
+    }
+}
+
+/// One density plate, larger than the longest output edge. Prepare the plate
+/// only for a grain-bearing stock. The GPU sees no photo or user-supplied code.
+/// The same integer arithmetic on the CPU keeps the fallback reproducible.
+enum Emulsion {
+    static let side = 2048
+
+    static func image(device: (any MTLDevice)?) -> CIImage {
+        let data = device.flatMap(metal) ?? software()
+        return CIImage(bitmapData: data, bytesPerRow: side, size: CGSize(width: side, height: side),
+                       format: .L8, colorSpace: nil).applyingFilter("CIAffineTile")
+    }
+
+    static func metal(_ device: any MTLDevice) -> Data? {
+        let source = """
+        #include <metal_stdlib>
+        using namespace metal;
+
+        // A triangular density sample plus a small part of its four neighbours.
+        // Wrap at the plate edge. Uniform patches should have no tile boundary.
+        inline uint grains(uint x, uint y) {
+            uint n = ((x & 2047u) | ((y & 2047u) << 11u)) + 0x1f31a209u;
+            n ^= n >> 16u;
+            n *= 0x7feb352du;
+            n ^= n >> 15u;
+            n *= 0x846ca68bu;
+            n ^= n >> 16u;
+            return (n & 255u) + ((n >> 8u) & 255u);
+        }
+
+        kernel void developGrain(device uchar *plate [[buffer(0)]],
+                                 uint2 p [[thread_position_in_grid]]) {
+            uint x = p.x, y = p.y;
+            uint fine = grains(x, y) * 12u;
+            uint soft = grains(x - 1u, y) + grains(x + 1u, y)
+                      + grains(x, y - 1u) + grains(x, y + 1u);
+            plate[y * 2048u + x] = uchar((fine + soft + 16u) >> 5u);
+        }
+        """
+        guard let library = try? device.makeLibrary(source: source, options: nil),
+              let function = library.makeFunction(name: "developGrain"),
+              let pipeline = try? device.makeComputePipelineState(function: function),
+              let buffer = device.makeBuffer(length: side * side, options: .storageModeShared),
+              let queue = device.makeCommandQueue(), let command = queue.makeCommandBuffer(),
+              let encoder = command.makeComputeCommandEncoder() else { return nil }
+        encoder.setComputePipelineState(pipeline)
+        encoder.setBuffer(buffer, offset: 0, index: 0)
+        encoder.dispatchThreadgroups(MTLSize(width: side / 16, height: side / 16, depth: 1),
+                                     threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1))
+        encoder.endEncoding()
+        command.commit()
+        command.waitUntilCompleted()
+        guard command.status == .completed else { return nil }
+        return Data(bytes: buffer.contents(), count: buffer.length)
+    }
+
+    static func software() -> Data {
+        let mask = side - 1
+        var grains = [UInt16](repeating: 0, count: side * side)
+        for index in grains.indices {
+            var n = UInt32(index) &+ 0x1f31a209
+            n = (n ^ (n >> 16)) &* 0x7feb352d
+            n = (n ^ (n >> 15)) &* 0x846ca68b
+            n ^= n >> 16
+            grains[index] = UInt16((n & 255) + ((n >> 8) & 255))
+        }
+        var data = Data(count: side * side)
+        data.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
+            for y in 0..<side {
+                let above = ((y - 1) & mask) * side
+                let below = ((y + 1) & mask) * side
+                let row = y * side
+                for x in 0..<side {
+                    let fine = grains[row + x] * 12
+                    let a = grains[row + ((x - 1) & mask)] + grains[row + ((x + 1) & mask)]
+                    let b = grains[above + x] + grains[below + x]
+                    bytes[row + x] = UInt8((fine + a + b + 16) >> 5)
+                }
+            }
+        }
+        return data
     }
 }

@@ -24,7 +24,8 @@ public actor DarkroomRenderer {
     /// No audio access or file creation while scrubbing. The source image is
     /// the requested movie frame, not the potentially different camera JPEG.
     public func preview(layout: PrintLayout, exposures: [Exposure], mood: Mood) async throws -> CGImage {
-        let frames = PrintGeometry.frames(layout, count: exposures.count)
+        let frames = PrintGeometry.frames(layout, count: exposures.count,
+                                          tall: Set(exposures.indices.filter { exposures[$0].prefersPortrait }))
         guard !frames.isEmpty else { throw FilmError.invalidPlan }
         // Reuse only the current proof's movie frames across dial movements.
         // The cache cannot outlive an explicit clear even if decoding is in flight.
@@ -58,7 +59,8 @@ public actor DarkroomRenderer {
     public func render(layout: PrintLayout, exposures: [Exposure], mood: Mood,
                        audioIndex: Int?, directory: URL,
                        progress: @Sendable (Double) -> Void) async throws -> LivePair {
-        let frames = PrintGeometry.frames(layout, count: exposures.count)
+        let frames = PrintGeometry.frames(layout, count: exposures.count,
+                                          tall: Set(exposures.indices.filter { exposures[$0].prefersPortrait }))
         guard !frames.isEmpty, directory.isFileURL,
               audioIndex.map(exposures.indices.contains) ?? true else { throw FilmError.invalidPlan }
         // The actor can be reentered between AV calls. Never overlap encoders

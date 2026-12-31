@@ -251,7 +251,7 @@ final class Room {
         let exposures = edit.indices.map { index in
             let shot = direction.shots[index]
             return Exposure(pair: roll.pairs[index], peak: edit.peaks[index] ?? shot.peak,
-                            protectedArea: shot.protectedArea)
+                            protectedArea: shot.protectedArea, prefersPortrait: shot.prefersPortrait)
         }
         let id = UUID()
         revision = id

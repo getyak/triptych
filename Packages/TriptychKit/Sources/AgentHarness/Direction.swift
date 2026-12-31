@@ -11,6 +11,7 @@ public struct Moment: Sendable {
     public let protectedArea: CGRect?
     public let hasAudio: Bool
     public let score: Int
+    public internal(set) var prefersPortrait = false
 
     let people: Bool
     let brightness: Int
@@ -142,6 +143,7 @@ public struct PrintRecipe: Sendable, Codable, Equatable {
         let time: Double
         let bounds: CGRect?
         let sound: Bool
+        let tall: Bool
     }
     private let edit: PrintEdit
     private let frames: [Frame]
@@ -152,8 +154,9 @@ public struct PrintRecipe: Sendable, Codable, Equatable {
         self.edit = edit
         self.frames = edit.indices.map { index in
             let shot = direction.shots[index]
-            return Frame(time: edit.peaks[index] ?? shot.peak, bounds: shot.protectedArea, sound: shot.hasAudio)
+            return Frame(time: edit.peaks[index] ?? shot.peak, bounds: shot.protectedArea,
+                         sound: shot.hasAudio, tall: shot.prefersPortrait)
         }
-        self.recipeVersion = 1
+        self.recipeVersion = 2
     }
 }

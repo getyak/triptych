@@ -24,6 +24,9 @@ import Testing
             let peak = Double(frames - 27) / 30
             let scale = FrameStripScale(range: 0.9...(duration - 0.9))
             #expect(scale.accepts(peak, automatic: true))
+            let clamped = min(peak + 1 / 30.0, scale.range.upperBound)
+            #expect(FrameStripScale.sameMoment(peak, clamped))
+            #expect(!FrameStripScale.sameMoment(peak, peak - 1 / 60_000.0))
             #expect(scale.accepts(peak, automatic: false) == scale.range.contains(peak))
             #expect(!scale.accepts(peak + 1 / 60_000.0, automatic: true))
             #expect(!scale.accepts(.nan, automatic: true))

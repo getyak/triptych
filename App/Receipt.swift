@@ -178,8 +178,8 @@ struct FrameSheet: View {
             let adjustable = range.upperBound - range.lowerBound >= (1 / 30.0) - 0.00001
             let ready = phase == .active && proof?.choice == choice
             let binding = Binding(get: { time }, set: { value in
-                if time != value {
-                    selection = Choice(manual: value == moment.peak ? nil : value)
+                if !FrameStripScale.sameMoment(time, value) {
+                    selection = Choice(manual: FrameStripScale.sameMoment(value, moment.peak) ? nil : value)
                 }
             })
             ScrollView {
@@ -310,7 +310,7 @@ struct FrameSheet: View {
         } label: {
             Image(systemName: amount < 0 ? "minus" : "plus").frame(width: 44, height: 44)
         }
-        .disabled(next == time.wrappedValue)
+        .disabled(FrameStripScale.sameMoment(next, time.wrappedValue))
         .accessibilityLabel(amount < 0 ? "提前三十分之一秒" : "推迟三十分之一秒")
     }
 }

@@ -14,7 +14,11 @@ public struct FrameStripScale: Sendable, Equatable {
         guard time.isFinite else { return false }
         if range.contains(time) { return true }
         guard automatic, time >= range.lowerBound else { return false }
-        return time - range.upperBound <= 4 * range.upperBound.ulp
+        return Self.sameMoment(time, range.upperBound)
+    }
+
+    public static func sameMoment(_ a: Double, _ b: Double) -> Bool {
+        a.isFinite && b.isFinite && abs(a - b) <= 4 * max(a.ulp, b.ulp)
     }
 
     public var samples: [Double] {

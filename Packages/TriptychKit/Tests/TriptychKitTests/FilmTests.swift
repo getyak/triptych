@@ -80,7 +80,17 @@ struct FilmTests {
         #expect(sheet[2].maxX + 20 == sheet[3].minX)
         let hero = PrintGeometry.frames(.hero, count: 3, tall: [1])
         #expect(abs(hero[1].width / hero[1].height - 9.0 / 16) < 0.004)
-        #expect(hero[1].minY == hero[0].maxY + 4)
+        #expect(hero[0].height == 1920)
+        #expect(hero[1].minX == hero[0].maxX + 4)
+        #expect(hero[2].minY == hero[1].maxY + 4)
+        for tall in [Set([1]), Set([2]), Set([1, 2])] {
+            let panels = PrintGeometry.frames(.hero, count: 3, tall: tall)
+            for slot in tall {
+                #expect(abs(panels[slot].width / panels[slot].height - 9.0 / 16) < 0.004)
+            }
+            #expect(panels[2].maxY == 1920)
+            #expect(panels[2].maxX == 1080)
+        }
     }
 
     @Test func templatesStayInsideEvenPixelBoundaries() {

@@ -49,7 +49,7 @@ import Testing
         var session = try PrintSession(order: order, count: shots.count)
         session.select(.hero)
         let hero = session.current.indices
-        #expect(hero == [3, 1, 0])
+        #expect(hero == [2, 1, 0])
         #expect(!direction.shots[hero[0]].hasAudio)
         #expect(direction.shots[hero[1]].protectedArea == SubjectProtection.canvas)
         #expect(direction.indices(for: .best) == [0])
@@ -127,6 +127,10 @@ import Testing
         let recipe = try #require(PrintRecipe(edit, in: first))
         let restored = try JSONDecoder().decode(PrintRecipe.self, from: JSONEncoder().encode(recipe))
         #expect(restored == recipe)
+        var prior = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(recipe)) as? [String: Any])
+        prior["recipeVersion"] = 2
+        let old = try JSONDecoder().decode(PrintRecipe.self, from: JSONSerialization.data(withJSONObject: prior))
+        #expect(old != recipe)
         for (peak, area) in [(1.2, nil as CGRect?), (1.5, SubjectProtection.canvas)] {
             let changed = Moment(peak: peak, duration: 3, cover: nil, protectedArea: area,
                                  hasAudio: false, score: 8500, people: false, brightness: 128, fingerprint: 0)

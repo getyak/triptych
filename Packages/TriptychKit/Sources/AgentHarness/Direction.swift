@@ -103,8 +103,23 @@ public struct Direction: Sendable {
         let original = [lead, opening, closing]
         guard shots[lead].prefersPortrait else { return original }
 
-        // Keep the protected lead in the second, upright slot. Only promote
-        // scenery from this story, so its frame and audio stay together.
+        // A poster can open on another strong view from the same scene
+        // sequence. Stay inside the selected story's time span, favour a
+        // neighbouring beat, and keep the lead and the opener as context.
+        let threshold = max(shots[opening].score, shots[closing].score) - 1_000
+        if opening < closing, let alternate = (opening...closing).filter({ i in
+            !story.contains(i) && !shots[i].prefersPortrait && !shots[i].people
+                && shots[i].score >= threshold
+                && !story.contains(where: { shots[i].matches(shots[$0]) })
+        }).min(by: { a, b in
+            let da = abs(a - lead), db = abs(b - lead)
+            if da != db { return da < db }
+            return shots[a].score > shots[b].score
+        }) {
+            return [alternate, lead, opening]
+        }
+        // Keep the protected lead in the second, upright slot. The promoted
+        // scene's frame and audio stay together.
         let canOpen = !shots[opening].prefersPortrait && !shots[opening].people
         let canClose = !shots[closing].prefersPortrait && !shots[closing].people
         // A closing scene within two points on a 100-point scale gives the
@@ -174,6 +189,6 @@ public struct PrintRecipe: Sendable, Codable, Equatable {
             return Frame(time: edit.peaks[index] ?? shot.peak, bounds: shot.protectedArea,
                          sound: shot.hasAudio, tall: shot.prefersPortrait)
         }
-        self.recipeVersion = 2
+        self.recipeVersion = 3
     }
 }

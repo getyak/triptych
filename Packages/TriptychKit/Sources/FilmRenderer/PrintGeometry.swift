@@ -63,10 +63,15 @@ public enum PrintGeometry {
                 ]
             }
             if tall.contains(1) || tall.contains(2) {
+                // A full-height opening opposite two smaller beats. The right
+                // column grows when both subjects require an upright frame.
+                let both = tall.contains(1) && tall.contains(2)
+                let width: CGFloat = both ? 538 : 448
+                let top: CGFloat = both ? 958 : (tall.contains(1) ? 796 : 1120)
                 return [
-                    CGRect(x: 0, y: 0, width: 1080, height: 960),
-                    CGRect(x: 0, y: 964, width: 538, height: 956),
-                    CGRect(x: 542, y: 964, width: 538, height: 956)
+                    CGRect(x: 0, y: 0, width: 1076 - width, height: 1920),
+                    CGRect(x: 1080 - width, y: 0, width: width, height: top),
+                    CGRect(x: 1080 - width, y: top + 4, width: width, height: 1916 - top)
                 ]
             }
             return [

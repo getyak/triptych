@@ -1,5 +1,26 @@
 import Foundation
 
+/// Capabilities only. Even a fully supported share still needs pair validation.
+enum IntakeRepresentation {
+    case live, image, unsupported
+
+    static func shareIssue(in items: some Collection<IntakeRepresentation>) -> IntakeError? {
+        let count = items.count
+        guard Journey.size.contains(count) else { return .count(count) }
+        var live = 0, images = 0
+        for item in items {
+            switch item {
+            case .live: live += 1
+            case .image: images += 1
+            case .unsupported: break
+            }
+        }
+        if live == count { return nil }
+        if images == count { return .sharedStills(count) }
+        return .sharedMissingMotion(affected: count - live, total: count)
+    }
+}
+
 /// Ordered inputs for a single picker or share handoff. An omission proposal
 /// never owns media files or leases and has no effect until explicitly applied.
 public struct IntakeSelection<Item> {

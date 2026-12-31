@@ -108,7 +108,7 @@ private struct StartView: View {
                     HStack(alignment: .firstTextBaseline) {
                         Text("Triptych").font(.system(.largeTitle, design: .serif, weight: .medium)).tracking(-1.1)
                         Spacer()
-                        Text("液态暗房").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                        Text("液态暗房").font(.subheadline.weight(.medium)).foregroundStyle(Darkroom.paper.opacity(0.82))
                     }.padding(.horizontal, 22).padding(.vertical, 14)
                     Spacer(minLength: 6)
                     SampleStrip()
@@ -116,7 +116,7 @@ private struct StartView: View {
                     Spacer(minLength: 18)
                     VStack(spacing: 7) {
                         Text("选 3–30 张实况，洗成一张会动的三联。")
-                            .font(.subheadline).foregroundStyle(.secondary)
+                            .font(.subheadline).foregroundStyle(Darkroom.paper.opacity(0.82))
                             .padding(.bottom, 9)
                         Button { room.picker = true } label: {
                             Label("从相册选择", systemImage: "livephoto")
@@ -237,6 +237,7 @@ private struct PrivateSurface: ViewModifier {
 
 struct QueueMenu: View {
     let room: Room
+    var compact = false
     var body: some View {
         Menu {
             ForEach(Array(room.queued.enumerated().reversed()), id: \.element) { index, id in
@@ -245,8 +246,11 @@ struct QueueMenu: View {
                 }
             }
         } label: {
-            Label("保留草稿，切换旅程（\(room.queued.count)）", systemImage: "tray.full")
+            Label(compact ? "切换旅程 · \(room.queued.count)" : "保留草稿，切换旅程（\(room.queued.count)）",
+                  systemImage: "tray.full")
                 .font(.subheadline.weight(.medium)).frame(minHeight: 44)
-        }.buttonStyle(.glass)
+        }
+        .buttonStyle(.glass)
+        .accessibilityLabel("保留草稿，切换旅程，另有 \(room.queued.count) 组")
     }
 }

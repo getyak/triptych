@@ -7,6 +7,18 @@ import Synchronization
 import UniformTypeIdentifiers
 
 extension ImportStore {
+    /// Check a share before staging anything. No data requests or library access.
+    @MainActor
+    public static func shareIssue(providers: [NSItemProvider]) -> IntakeError? {
+        IntakeRepresentation.shareIssue(in: providers.lazy.map { representation(of: $0) })
+    }
+
+    @MainActor
+    private static func representation(of provider: NSItemProvider) -> IntakeRepresentation {
+        if provider.canLoadObject(ofClass: PHLivePhoto.self) { return .live }
+        return provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) ? .image : .unsupported
+    }
+
     /// The picker and share host retain ownership of provider objects. Never use
     /// their asset identifiers to fetch other items or ask for broader access.
     @MainActor
@@ -14,11 +26,10 @@ extension ImportStore {
                                progress: @escaping @MainActor (Int) -> Void) async throws {
         try await ImportStore().ingest(count: providers.count, progress: progress) { index in
             let provider = providers[index]
-            guard provider.canLoadObject(ofClass: PHLivePhoto.self) else {
-                if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-                    throw IntakeError.stillOnly
-                }
-                throw IntakeError.incomplete
+            switch representation(of: provider) {
+            case .live: break
+            case .image: throw IntakeError.stillOnly
+            case .unsupported: throw IntakeError.incomplete
             }
             let (stream, sink) = AsyncThrowingStream<PHLivePhoto, Error>.makeStream(
                 bufferingPolicy: .bufferingOldest(1)

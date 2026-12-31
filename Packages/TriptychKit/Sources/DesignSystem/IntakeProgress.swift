@@ -19,6 +19,9 @@ public struct IntakeProgress: View {
     public init(providers: [NSItemProvider], fromShare: Bool,
                 completion: @escaping @MainActor (Result<Void, Error>?) -> Void) {
         _selection = State(initialValue: IntakeSelection(providers))
+        // A share can contain only stills. Present recovery on the first frame,
+        // before starting a transfer. Cancelling the picker leaves this intact.
+        _failure = State(initialValue: fromShare ? ImportStore.shareIssue(providers: providers) : nil)
         self.fromShare = fromShare
         self.completion = completion
     }
@@ -44,12 +47,19 @@ public struct IntakeProgress: View {
         .onDisappear { work?.cancel() }
     }
 
+    private var needsLiveSelection: Bool {
+        switch failure {
+        case .sharedStills, .sharedMissingMotion: true
+        default: false
+        }
+    }
+
     private var status: some View {
         GeometryReader { space in
             ScrollView {
                 VStack(spacing: 20) {
                     Image(systemName: accepted ? "checkmark.circle" :
-                          (failure == nil ? "livephoto" : "livephoto.slash"))
+                          (failure == nil || needsLiveSelection ? "livephoto" : "livephoto.slash"))
                         .font(.largeTitle.weight(.light))
                         .foregroundStyle(Darkroom.amber)
                         .accessibilityHidden(true)
@@ -76,6 +86,10 @@ public struct IntakeProgress: View {
                             else { finish(nil) }
                         }
                         .buttonStyle(.glass)
+                    }
+                    if needsLiveSelection {
+                        Text("下次也可以在 Triptych 首页直接选实况。")
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
                 .controlSize(.large)
@@ -119,7 +133,16 @@ public struct IntakeProgress: View {
 
     @ViewBuilder
     private func otherRecovery(for issue: IntakeError) -> some View {
-        if fromShare && issue == .stillOnly {
+        if needsLiveSelection {
+            VStack(spacing: 10) {
+                Text(issue.localizedDescription)
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                Text("这组还没导入。请在这里重新选 3 至 30 张实况照片，无需开放整个相册。")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        } else if fromShare && issue == .stillOnly {
             Text("iOS 没有传来实况的动态部分。这组还没导入，请重新选择 3–30 张实况照片。")
         } else if fromShare && issue == .incomplete {
             Text("这组实况缺少完整的照片或动态画面，请重新选择 3–30 张实况照片。")

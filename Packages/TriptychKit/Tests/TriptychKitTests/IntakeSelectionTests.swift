@@ -2,6 +2,29 @@ import Testing
 @testable import MediaEngine
 
 struct IntakeSelectionTests {
+    @Test func shareChecksTheWholeBatchBeforeStarting() {
+        let stills = Array(repeating: IntakeRepresentation.image, count: 7)
+        #expect(IntakeRepresentation.shareIssue(in: stills) == .sharedStills(7))
+        let mixed: [IntakeRepresentation] = [.live, .image, .live, .unsupported, .live]
+        #expect(IntakeRepresentation.shareIssue(in: mixed) == .sharedMissingMotion(affected: 2, total: 5))
+        let unknown: [IntakeRepresentation] = [.image, .image, .unsupported]
+        #expect(IntakeRepresentation.shareIssue(in: unknown) == .sharedMissingMotion(affected: 3, total: 3))
+        for count in [3, 30] {
+            let live = Array(repeating: IntakeRepresentation.live, count: count)
+            #expect(IntakeRepresentation.shareIssue(in: live) == nil)
+        }
+    }
+
+    @Test func shareRejectsInvalidCountsWithoutCheckingRepresentations() {
+        for count in [0, 2, 31] {
+            let items = (0..<count).lazy.map { _ -> IntakeRepresentation in
+                Issue.record("Out-of-range shares must not inspect any provider")
+                return .image
+            }
+            #expect(IntakeRepresentation.shareIssue(in: items) == .count(count))
+        }
+    }
+
     @Test func skippingRequiresExplicitApprovalAndPreservesOriginalOrder() throws {
         let selection = IntakeSelection(Array(1...7))
         let first = try #require(selection.problem(for: .shortVideo(position: 5)))
@@ -46,6 +69,7 @@ struct IntakeSelectionTests {
         let selection = IntakeSelection(Array(1...7))
         let issues: [IntakeError] = [
             .storage, .unavailable, .stillOnly, .incomplete, .duplicate, .lostLease, .count(2),
+            .sharedStills(7), .sharedMissingMotion(affected: 1, total: 7),
             .shortVideo(position: 0), .unreadableVideo(position: 8), .shortVideo(position: .min)
         ]
         for issue in issues {

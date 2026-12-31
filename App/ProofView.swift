@@ -53,6 +53,9 @@ struct ProofView: View {
 
     private var interactive: Bool { !room.saving && !room.closing && !room.pending }
     private var controls: Bool { !room.focused || voiceOver || switchControl || type.isAccessibilitySize }
+    private var immersivePlayback: Bool {
+        room.playing && !voiceOver && !switchControl && !type.isAccessibilitySize
+    }
     private var canHide: Bool {
         interactive && !voiceOver && !switchControl && !type.isAccessibilitySize && !receipt && !ending
             && !room.playing && room.adjusting == nil && !touching && room.failure == nil
@@ -78,17 +81,22 @@ struct ProofView: View {
                             toolbar
                             Spacer()
                             footer
+                                .opacity(immersivePlayback ? 0 : 1)
+                                .allowsHitTesting(!immersivePlayback)
+                                .accessibilityHidden(immersivePlayback)
                         }
                         .background {
                             LinearGradient(stops: [
                                 .init(color: .black.opacity(0.6), location: 0),
                                 .init(color: .clear, location: 0.18),
                                 .init(color: .clear, location: 0.62),
-                                .init(color: .black.opacity(0.57), location: 0.84),
-                                .init(color: .black.opacity(0.85), location: 1)
+                                .init(color: .black.opacity(immersivePlayback ? 0 : 0.57), location: 0.84),
+                                .init(color: .black.opacity(immersivePlayback ? 0 : 0.85), location: 1)
                             ], startPoint: .top, endPoint: .bottom)
                             .ignoresSafeArea().allowsHitTesting(false)
-                        }.transition(.opacity)
+                        }
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: immersivePlayback)
+                        .transition(.opacity)
                     }
                 }
             }
@@ -126,7 +134,7 @@ struct ProofView: View {
 
     private var toolbar: some View {
         GlassEffectContainer(spacing: 6) {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Button { ending = true } label: { Image(systemName: "xmark").target() }
                     .accessibilityLabel("结束这组").filmGlass()
                     .disabled(room.saving || room.closing)
@@ -135,11 +143,14 @@ struct ProofView: View {
                         touch += 1
                         room.playing.toggle()
                     } label: {
-                        HStack(spacing: 5) {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 5) {
+                                Image(systemName: room.playing ? "stop.fill" : "livephoto")
+                                Text("LIVE").font(.caption.bold().monospaced())
+                                if !room.hasSound { Image(systemName: "speaker.slash.fill").font(.caption2) }
+                            }.padding(.horizontal, 10)
                             Image(systemName: room.playing ? "stop.fill" : "livephoto")
-                            Text("LIVE").font(.caption.bold().monospaced())
-                            if !room.hasSound { Image(systemName: "speaker.slash.fill").font(.caption2) }
-                        }.frame(minHeight: 44).padding(.horizontal, 12)
+                        }.target()
                     }.filmGlass()
                     .accessibilityLabel(room.playing ? "停止播放" : room.hasSound ? "播放有声实况" : "播放无声实况")
                 } else {
@@ -149,6 +160,13 @@ struct ProofView: View {
                     }.padding(.horizontal, 10).frame(minHeight: 44)
                 }
                 Spacer(minLength: 0)
+                if !voiceOver && !switchControl && !type.isAccessibilitySize {
+                    Button { room.focused = true } label: {
+                        Text("看图").font(.subheadline.weight(.medium)).fixedSize().padding(.horizontal, 8).target()
+                    }
+                    .filmGlass().accessibilityLabel("专注看图")
+                    .disabled(!interactive || room.live == nil || room.playing)
+                }
                 if room.soundSlot != nil {
                     Button { room.change { $0.toggleMute() } } label: {
                         Image(systemName: room.hasSound ? "speaker.wave.2.fill" : "speaker.slash.fill").target()
@@ -226,6 +244,7 @@ struct ProofView: View {
                 room.change { $0.select(edit.layout.neighbor(value.translation.width < 0 ? 1 : -1)) }
             }
         let tap = SpatialTapGesture().onEnded { value in
+            if immersivePlayback { room.playing = false; room.focused = false; return }
             guard controls else { room.focused = false; return }
             guard interactive, scale > 0, panels == room.displayedPanels else { return }
             let point = CGPoint(x: value.location.x / scale, y: value.location.y / scale)
@@ -240,18 +259,16 @@ struct ProofView: View {
         VStack(spacing: 8) {
             if needsHint && room.live != nil && !room.saved && !room.pending && !room.playing
                 && room.queued.isEmpty && !type.isAccessibilitySize {
-                Text("横滑换母版   ·   轻点画格   ·   长按播放")
+                Text("横滑换母版  ·  点画格换片或调帧  ·  长按播放")
                     .font(.footnote.weight(.medium))
                     .shadow(color: .black, radius: 3)
                     .allowsHitTesting(false)
             }
-            if room.saved {
-                Label("已存到照片", systemImage: "checkmark.circle.fill").font(.subheadline)
-                    .foregroundStyle(Darkroom.paper)
-                    .onAppear { AccessibilityNotification.Announcement("已存到照片").post() }
-            }
-            if !room.queued.isEmpty {
-                QueueMenu(room: room).disabled(!interactive)
+            if room.saved || !room.queued.isEmpty {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 16) { proofStatus }
+                    VStack(spacing: 4) { proofStatus }
+                }
             }
             if room.pending {
                 Text("上次保存时中断。请先在「照片」中确认结果。")
@@ -286,35 +303,59 @@ struct ProofView: View {
         .padding(.horizontal, 16).padding(.bottom, 10)
     }
 
-    @ViewBuilder private var editingTools: some View {
-        HStack(spacing: 11) {
-            if type.isAccessibilitySize {
-                Menu(edit.layout.title) { layoutChoices }
-            } else {
-                Text(edit.layout.title).font(.headline).fixedSize()
+    @ViewBuilder private var proofStatus: some View {
+        if room.saved {
+            Label("已存到照片", systemImage: "checkmark.circle.fill")
+                .font(.subheadline.weight(.medium))
+                .shadow(color: .black, radius: 3)
+                .onAppear { AccessibilityNotification.Announcement("已存到照片").post() }
+        }
+        if !room.queued.isEmpty {
+            QueueMenu(room: room, compact: true).disabled(!interactive)
+        }
+    }
+
+    private var editingTools: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                layoutName
+                Spacer(minLength: 0)
+                adjustments
             }
-            Spacer(minLength: 2)
+            VStack(spacing: 4) { layoutName; adjustments }
+        }
+        .buttonStyle(.plain).disabled(!interactive)
+    }
+
+    @ViewBuilder private var layoutName: some View {
+        if type.isAccessibilitySize {
+            Menu(edit.layout.title) { layoutChoices }.frame(minHeight: 44)
+        } else {
+            Text(edit.layout.title).font(.headline).fixedSize().shadow(color: .black, radius: 3)
+        }
+    }
+
+    private var adjustments: some View {
+        HStack(spacing: 0) {
             if room.draft?.session.canUndo == true {
                 Button { room.change { $0.undo() } } label: {
-                    Label("撤销", systemImage: "arrow.uturn.backward")
-                        .labelStyle(.titleAndIcon).font(.subheadline.weight(.medium)).fixedSize().target()
-                }.accessibilityIdentifier("proof.undo")
+                    Text("撤销").padding(.horizontal, 13).target()
+                }
+                .accessibilityIdentifier("proof.undo")
+                Rectangle().fill(.primary.opacity(0.35)).frame(width: 1, height: 16)
+                    .accessibilityHidden(true)
             }
             Menu {
                 ForEach(edit.indices.indices, id: \.self) { i in
                     Button("第 \(i + 1) 格") { room.playing = false; room.adjusting = i }
                 }
             } label: {
-                Label("调帧", systemImage: "timeline.selection")
-                    .font(.subheadline.weight(.medium)).labelStyle(.titleAndIcon).fixedSize().target()
+                Text("调帧").padding(.horizontal, 13).target()
             }
             .accessibilityLabel("微调关键帧")
             .disabled(panels != room.displayedPanels)
-            if !voiceOver && !switchControl && !type.isAccessibilitySize {
-                Button { room.focused = true } label: { Image(systemName: "viewfinder").target() }
-                    .accessibilityLabel("专注看图")
-            }
-        }.buttonStyle(.plain).disabled(!interactive)
+        }
+        .font(.subheadline.weight(.medium)).filmGlass()
     }
 
     private var layoutChoices: some View {

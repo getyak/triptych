@@ -149,117 +149,193 @@ struct FrameSheet: View {
     let room: Room
     let slot: Int
     @Environment(\.dismiss) private var dismiss
-    @State private var time = 0.0
-    @State private var preview: CGImage?
-    @State private var thumbnails: [CGImage] = []
-    @State private var shownTime: Double?
-    @State private var crop: CGRect?
-    @State private var unavailable = false
     @Environment(\.scenePhase) private var phase
+    @Environment(\.dynamicTypeSize) private var type
+
+    // A manual pick at exactly the suggested time can have a different crop.
+    // Validate the choice and not just the time displayed on the film strip.
+    private struct Choice: Equatable { let manual: Double? }
+    private struct Proof {
+        let choice: Choice
+        let image: CGImage
+        let crop: CGRect
+    }
+    @State private var selection: Choice?
+    @State private var proof: Proof?
+    @State private var thumbnails: [CGImage] = []
+    @State private var failed: Choice?
+    @State private var original = false
 
     var body: some View {
         if let edit = room.edit, let direction = room.direction, edit.indices.indices.contains(slot) {
             let index = edit.indices[slot]
             let moment = direction.shots[index]
-            let start = edit.peaks[index] ?? moment.peak
+            let start = Choice(manual: edit.peaks[index])
+            let choice = selection ?? start
+            let time = choice.manual ?? moment.peak
             let range = 0.9...max(0.9, moment.duration - 0.9)
+            let scale = FrameStripScale(range: range)
             let adjustable = range.upperBound - range.lowerBound >= (1 / 30.0) - 0.00001
-            let requestedTime = time
+            let ready = phase == .active && proof?.choice == choice
+            let binding = Binding(get: { time }, set: { value in
+                if !FrameStripScale.sameMoment(time, value) {
+                    selection = Choice(manual: FrameStripScale.sameMoment(value, moment.peak) ? nil : value)
+                }
+            })
             ScrollView {
-                VStack(spacing: 14) {
+                VStack(spacing: 12) {
                     HStack {
                         Text("第 \(slot + 1) 格").font(.headline)
                         Spacer()
-                        Text("关键帧").font(.subheadline)
+                        if !type.isAccessibilitySize { compare }
+                        Spacer()
                         Text(time.formatted(.number.precision(.fractionLength(2))) + " s")
                             .font(.body.monospacedDigit()).foregroundStyle(Darkroom.amber)
-                    }
+                            .accessibilityLabel("关键帧 \(time.formatted(.number.precision(.fractionLength(2)))) 秒")
+                    }.frame(minHeight: 44)
+                    if type.isAccessibilitySize { compare }
                     ZStack {
-                        if let preview {
-                            Image(decorative: preview, scale: 1).resizable().scaledToFit()
-                                .overlay {
-                                    if let crop, shownTime == time { FramingMask(crop: crop) }
-                                }
-                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        } else if unavailable {
-                            Text("无法预览这一帧").font(.callout)
-                        } else { ProgressView() }
+                        if ready, let proof {
+                            if original {
+                                Image(decorative: proof.image, scale: 1).resizable().scaledToFit()
+                                    .overlay { FramingMask(crop: proof.crop) }
+                                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                            } else {
+                                PrintDetail(image: proof.image, crop: proof.crop)
+                            }
+                        } else if phase == .active {
+                            if failed == choice {
+                                Text("无法预览这一帧").font(.callout)
+                            } else if thumbnails.indices.contains(scale.nearest(to: time)) {
+                                Image(decorative: thumbnails[scale.nearest(to: time)], scale: 1)
+                                    .resizable().scaledToFit()
+                                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                            } else { ProgressView() }
+                        }
                     }
                     .frame(maxWidth: .infinity).frame(height: 270)
+                    // Clipping the enlarged image does not limit its hit region.
+                    .allowsHitTesting(false)
                     .task(id: phase == .active ? index : -1) {
                         thumbnails = []
-                        guard phase == .active, adjustable,
-                              let url = room.movie(for: index) else { return }
-                        if let frames = try? await Loupe.strip(url, range: range), !Task.isCancelled {
+                        guard phase == .active, adjustable, let url = room.movie(for: index) else { return }
+                        if let frames = try? await Loupe.strip(url, scale: scale), !Task.isCancelled, phase == .active {
                             thumbnails = frames
                         }
                     }
-                    .task(id: phase == .active ? requestedTime : -1) {
-                        guard phase == .active else { preview = nil; shownTime = nil; return }
-                        guard let url = room.movie(for: index), range.contains(requestedTime) else { return }
+                    .task(id: phase == .active ? choice : nil) {
+                        guard phase == .active else { proof = nil; return }
+                        failed = nil
+                        guard proof?.choice != choice else { return }
+                        guard let url = room.movie(for: index),
+                              scale.accepts(time, automatic: choice.manual == nil) else {
+                            failed = choice
+                            return
+                        }
                         do {
                             try await Task.sleep(for: .milliseconds(36))
-                            let image = try await Loupe.frame(url, time: requestedTime)
+                            let image = try await Loupe.frame(url, time: time)
                             try Task.checkCancellation()
-                            guard phase == .active, requestedTime == time else { return }
-                            preview = image
-                            shownTime = nil
-                            crop = nil
-                            unavailable = false
-                            let source = CGSize(width: image.width, height: image.height)
-                            let bounds = try await room.framing(at: requestedTime, slot: slot, source: source)
+                            guard phase == .active, (selection ?? start) == choice else { return }
+                            let source = moment.uprightSize ?? CGSize(width: image.width, height: image.height)
+                            let bounds = try await room.framing(at: choice.manual, slot: slot, source: source)
                             try Task.checkCancellation()
-                            guard phase == .active, requestedTime == time else { return }
-                            crop = bounds
-                            shownTime = requestedTime
+                            guard phase == .active, (selection ?? start) == choice else { return }
+                            proof = Proof(choice: choice, image: image, crop: bounds)
                         } catch {
-                            if !Task.isCancelled, phase == .active, requestedTime == time {
-                                preview = nil
-                                shownTime = nil
-                                unavailable = true
+                            if !Task.isCancelled, phase == .active, (selection ?? start) == choice {
+                                failed = choice
                             }
                         }
                     }
                     if adjustable {
                         HStack {
-                            step(-1, range: range)
-                            FrameStrip(images: thumbnails, time: $time, range: range)
-                            step(1, range: range)
+                            step(-1, time: binding, range: range)
+                            FrameStrip(images: thumbnails, time: binding, scale: scale)
+                            step(1, time: binding, range: range)
                         }
                     }
-                    Text(adjustable ? "金框内为成片范围  ·  每次微调 1/30 秒" : "可调范围不足一帧，保留当前时刻。")
-                        .font(.footnote).foregroundStyle(.primary.opacity(0.82))
+                    Text(hint(adjustable, ready: ready, failed: failed == choice))
+                        .font(.footnote).foregroundStyle(.primary.opacity(0.85))
                     HStack {
-                        if adjustable {
-                            Button("还原建议") { time = moment.peak }.frame(minHeight: 44)
+                        Button("取消") { dismiss() }.frame(minWidth: 44, minHeight: 44)
+                        Spacer(minLength: 4)
+                        if adjustable || start.manual != nil {
+                            Button("还原建议") { selection = Choice(manual: nil) }
+                                .frame(minHeight: 44)
+                                .disabled(choice.manual == nil)
+                            Spacer(minLength: 4)
                         }
-                        Spacer()
                         Button {
-                            guard shownTime == time else { return }
-                            if adjustable && time != start { room.seek(time, slot: slot) }
+                            guard phase == .active, proof?.choice == choice else { return }
+                            if choice != start { room.seek(choice.manual, slot: slot) }
                             dismiss()
                         } label: {
-                            Text(adjustable ? "应用" : "完成").fontWeight(.semibold).foregroundStyle(.black)
-                                .frame(minWidth: 54, minHeight: 30)
+                            Text(adjustable || start.manual != nil ? "应用" : "完成")
+                                .fontWeight(.semibold).foregroundStyle(.black)
+                                .frame(minWidth: 48, minHeight: 30)
                         }
                         .buttonStyle(.glassProminent).controlSize(.large)
-                        .disabled(shownTime != time)
+                        .disabled(!ready)
                     }
-                }.padding(22)
+                }.padding(.horizontal, 20).padding(.vertical, 16)
             }
-            .onAppear { time = max(range.lowerBound, min(start, range.upperBound)) }
             .presentationDragIndicator(.visible)
             .tint(Darkroom.amber)
         }
     }
 
-    private func step(_ amount: Double, range: ClosedRange<Double>) -> some View {
-        Button {
-            time = max(range.lowerBound, min(range.upperBound, time + amount / 30))
+    private var compare: some View {
+        Button { original.toggle() } label: {
+            Label(original ? "放大取景" : "查看原幅", systemImage: original ? "viewfinder" : "rectangle.inset.filled")
+                .font(.subheadline.weight(.medium)).frame(minHeight: 44)
+        }
+        .buttonStyle(.plain)
+        .contentShape(Rectangle())
+        .accessibilityIdentifier("frame.compare")
+    }
+
+    private func hint(_ adjustable: Bool, ready: Bool, failed: Bool) -> String {
+        if failed { return "请选择其他时刻或取消。" }
+        if !ready { return "正在核对取景…" }
+        if !adjustable { return "可调范围不足一帧，保留当前时刻。" }
+        return original ? "金框内为成片范围  ·  每次微调 1/30 秒" : "成片取景  ·  每次微调 1/30 秒"
+    }
+
+    private func step(_ amount: Double, time: Binding<Double>, range: ClosedRange<Double>) -> some View {
+        let next = max(range.lowerBound, min(range.upperBound, time.wrappedValue + amount / 30))
+        return Button {
+            time.wrappedValue = next
             room.dial.fire(.detent)
         } label: {
             Image(systemName: amount < 0 ? "minus" : "plus").frame(width: 44, height: 44)
-        }.accessibilityLabel(amount < 0 ? "提前三十分之一秒" : "推迟三十分之一秒")
+        }
+        .disabled(FrameStripScale.sameMoment(next, time.wrappedValue))
+        .accessibilityLabel(amount < 0 ? "提前三十分之一秒" : "推迟三十分之一秒")
+    }
+}
+
+/// Magnify the exact visible source region without stretching it, adding
+/// borders to the file, or creating a new full-resolution image on each tick.
+private struct PrintDetail: View {
+    let image: CGImage
+    let crop: CGRect
+
+    var body: some View {
+        let width = CGFloat(image.width) * crop.width
+        let height = CGFloat(image.height) * crop.height
+        GeometryReader { box in
+            if width > 0, height > 0 {
+                let fit = min(box.size.width / width, box.size.height / height)
+                let w = CGFloat(image.width) * fit, h = CGFloat(image.height) * fit
+                Image(decorative: image, scale: 1).resizable()
+                    .frame(width: w, height: h)
+                    .offset(x: -w * crop.minX, y: -h * crop.minY)
+                    .frame(width: width * fit, height: height * fit, alignment: .topLeading)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .position(x: box.size.width / 2, y: box.size.height / 2)
+            }
+        }
     }
 }
 
@@ -284,13 +360,11 @@ private struct FramingMask: View {
 private struct FrameStrip: View {
     let images: [CGImage]
     @Binding var time: Double
-    let range: ClosedRange<Double>
+    let scale: FrameStripScale
 
     var body: some View {
         GeometryReader { box in
-            let span = range.upperBound - range.lowerBound
-            let width = max(1, box.size.width - 6)
-            let fraction = (time - range.lowerBound) / span
+            let width = box.size.width
             ZStack(alignment: .leading) {
                 RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.15))
                 HStack(spacing: 1) {
@@ -303,38 +377,38 @@ private struct FrameStrip: View {
                 Capsule().fill(Darkroom.amber)
                     .frame(width: 6, height: 46)
                     .shadow(color: .black, radius: 2)
-                    .offset(x: width * min(1, max(0, fraction)))
+                    .offset(x: scale.position(at: time, width: width) - 3)
             }
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
-                time = range.lowerBound + span * min(1, max(0, (drag.location.x - 3) / width))
+                time = scale.time(at: drag.location.x, width: width)
             })
         }
         .frame(height: 46)
         .accessibilityElement(children: .ignore)
+        .accessibilityIdentifier("frame.strip")
         .accessibilityLabel("关键帧")
         .accessibilityValue("\(time.formatted(.number.precision(.fractionLength(2)))) 秒")
         .accessibilityAdjustableAction { action in
             let delta = (action == .increment ? 1.0 : -1.0) / 30
-            time = min(range.upperBound, max(range.lowerBound, time + delta))
+            time = min(scale.range.upperBound, max(scale.range.lowerBound, time + delta))
         }
     }
 }
 
 private enum Loupe {
-    @concurrent static func strip(_ url: URL, range: ClosedRange<Double>) async throws -> [CGImage] {
+    @concurrent static func strip(_ url: URL, scale: FrameStripScale) async throws -> [CGImage] {
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw PhotoIssue.invalid }
         let base = max(.zero, try await track.load(.timeRange).start)
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = CGSize(width: 144, height: 144)
-        generator.requestedTimeToleranceBefore = CMTime(value: 1, timescale: 30)
-        generator.requestedTimeToleranceAfter = CMTime(value: 1, timescale: 30)
+        generator.maximumSize = CGSize(width: 320, height: 320)
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
         var frames = [CGImage]()
-        for i in 0..<9 {
+        for time in scale.samples {
             try Task.checkCancellation()
-            let time = range.lowerBound + (range.upperBound - range.lowerBound) * Double(i) / 8
             let frame = try await generator.image(at: base + CMTime(seconds: time, preferredTimescale: 60_000))
             frames.append(frame.image)
         }

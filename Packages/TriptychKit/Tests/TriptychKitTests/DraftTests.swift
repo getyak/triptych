@@ -33,6 +33,66 @@ import Testing
         try Draft.restore(JSONEncoder().encode(value))
     }
 
+    @Test func restoringSuggestionRecoversAutomaticFramingAndSavedStateEvenAtTheSameTime() async throws {
+        let (session, direction) = try setup()
+        let original = try #require(PrintRecipe(session.current, in: direction))
+        var draft = Draft(session: session)
+        draft.pending = original
+        draft.resolveSave(alreadySaved: true)
+        let time = direction.shots[0].peak
+        draft.session.setPeak(time, slot: 0, duration: 3)
+        draft = try reopen(draft)
+        let manual = try #require(PrintRecipe(draft.session.current, in: direction))
+        #expect(!draft.isSaved(manual))
+        #expect(draft.session.current.peaks[0] == time)
+
+        // A disposable preview must not consume the real undo step.
+        var preview = draft.session
+        preview.setPeak(nil, slot: 0, duration: 3)
+        #expect(draft.session.current.peaks[0] == time)
+        let refocused = direction.applyingFocus([(0, CGRect(x: 0, y: 0.1, width: 0.3, height: 0.5), nil)])
+        #expect(refocused.shots[0].focalArea != nil)
+        // An automatic choice restores the original shot without decoding a
+        // manual frame. These synthetic pairs deliberately have no backing files.
+        let pairs = try (0..<3).map { i in
+            try LivePair(still: URL(fileURLWithPath: "/fixture-\(i).jpg"),
+                         movie: URL(fileURLWithPath: "/fixture-\(i).mov"), identifier: "fixture-\(i)")
+        }
+        let framing = try await LocalDirector().reframed(refocused, for: preview.current, pairs: pairs)
+        #expect(framing.shots[0].focalArea == direction.shots[0].focalArea)
+        #expect(framing.shots[1].protectedArea == direction.shots[1].protectedArea)
+        draft.session.setPeak(nil, slot: 0, duration: 3)
+        draft = try reopen(draft)
+        #expect(draft.session.current == preview.current)
+        let restored = try #require(PrintRecipe(draft.session.current, in: framing))
+        #expect(draft.isSaved(restored))
+        #expect(draft.session.undoKind == .frame)
+        draft.session.undo()
+        #expect(draft.session.current.peaks[0] == time)
+        #expect(!draft.isSaved(manual))
+    }
+
+    @Test func restoringSuggestionOnlyClearsThisSourceAndLayoutAndIsReversibleOnce() throws {
+        let (initial, _) = try setup()
+        var session = initial
+        session.setPeak(1.3, slot: 1, duration: 3)
+        session.select(.hero)
+        session.setPeak(nil, slot: 0, duration: 3)
+        #expect(!session.canUndo)
+        session.setPeak(1.4, slot: 0, duration: 3)
+        session.setPeak(1.6, slot: 1, duration: 3)
+        let manual = session.current
+        session.setPeak(nil, slot: 0, duration: 3)
+        session.setPeak(nil, slot: 0, duration: 3)
+        session.setPeak(nil, slot: -1, duration: 3)
+        #expect(session.current.peaks == [0: 1.6])
+        #expect(session.undoKind == .frame)
+        session.undo()
+        #expect(session.current == manual)
+        session.select(.triptych)
+        #expect(session.current.peaks == [1: 1.3])
+    }
+
     @Test func undoAfterSavingRetimedV8RestoresV7FramingWithoutClaimingASave() throws {
         let (session, direction) = try setup()
         let old = try #require(PrintRecipe(session.current, in: direction))

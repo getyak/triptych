@@ -213,13 +213,13 @@ struct ProofView: View {
             }
         let swipe = DragGesture(minimumDistance: 12)
             .onChanged { value in
-                if controls && interactive && abs(value.translation.width) > abs(value.translation.height) {
+                if interactive && abs(value.translation.width) > abs(value.translation.height) {
                     drag = 0.35 * value.translation.width
                 }
             }
             .onEnded { value in
                 withAnimation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.88)) { drag = 0 }
-                guard controls else { room.focused = false; return }
+                room.focused = false
                 guard interactive, abs(value.translation.width) > abs(value.translation.height),
                       abs(value.translation.width) > width * 0.18 || abs(value.velocity.width) > 480 else { return }
                 room.change { $0.select(edit.layout.neighbor(value.translation.width < 0 ? 1 : -1)) }

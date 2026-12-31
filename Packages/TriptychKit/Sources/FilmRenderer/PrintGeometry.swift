@@ -108,6 +108,40 @@ public enum PrintGeometry {
         }
     }
 
+    /// Normalized top-left crop of the upright source actually printed inside
+    /// a panel from frames(). Matte surrounding protected subjects is excluded.
+    public static func visibleSource(in source: CGSize, panel: CGRect, protectedArea: CGRect?,
+                                     focalArea: CGRect?) throws -> CGRect {
+        let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
+        guard source.width.isFinite, source.height.isFinite, source.width > 0, source.height > 0,
+              panel.size.width > 0, panel.size.height > 0, canvas.contains(panel) else {
+            throw FilmError.invalidFrame
+        }
+        for case let area? in [protectedArea, focalArea] {
+            guard area.size.width > 0, area.size.height > 0, unit.contains(area) else {
+                throw FilmError.invalidFrame
+            }
+        }
+
+        // Match FilmLab.image's bottom-left slot, placement and intersection.
+        let slot = CGRect(x: panel.minX, y: canvas.height - panel.maxY,
+                          width: panel.width, height: panel.height)
+        let extent = CGRect(origin: .zero, size: source)
+        let mapping = try placement(source: extent, slot: slot, protectedArea: protectedArea,
+                                    focalArea: focalArea)
+        let image = extent.applying(mapping)
+        guard image.width.isFinite, image.height.isFinite, image.intersects(slot) else {
+            throw FilmError.invalidFrame
+        }
+        let bounds = image.intersection(slot)
+        // Placement is a uniform zoom and translation, so distances relative
+        // to the placed image are the corresponding source fractions.
+        let crop = CGRect(x: (bounds.minX - image.minX) / image.width,
+                          y: (image.maxY - bounds.maxY) / image.height,
+                          width: bounds.width / image.width, height: bounds.height / image.height)
+        return crop.intersection(unit)
+    }
+
     /// Core Image source and slot have bottom-left origins. A single transform
     /// must work across the whole shot. Fall back to fit for wide groups.
     static func placement(source: CGRect, slot: CGRect, protectedArea: CGRect?,

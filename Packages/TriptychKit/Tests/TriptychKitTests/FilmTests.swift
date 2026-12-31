@@ -43,6 +43,61 @@ struct FilmTests {
         #expect(deviation > 1 && deviation < 36)
     }
 
+    @Test func visibleSourceTracksAnOffCentreFocusFromTheTop() throws {
+        let panel = PrintGeometry.frames(.triptych, count: 3)[2]
+        let flower = CGRect(x: 0.42, y: 0.1, width: 0.1, height: 0.05)
+        let visible = try PrintGeometry.visibleSource(in: CGSize(width: 540, height: 960),
+                                                     panel: panel, protectedArea: nil, focalArea: flower)
+        let height = panel.height / 1920
+        #expect(abs(visible.minY - (flower.minY - 0.04 * height)) < 1e-9)
+        #expect(abs(visible.height - height) < 1e-9)
+        #expect(visible.width == 1)
+        #expect(visible.contains(flower))
+    }
+
+    @Test func visibleSourceCropsLandscapeInAnOffsetPanel() throws {
+        let panel = PrintGeometry.frames(.hero, count: 3)[2]
+        let source = CGSize(width: 1920, height: 1080)
+        let visible = try PrintGeometry.visibleSource(in: source, panel: panel,
+                                                     protectedArea: nil, focalArea: nil)
+        let width = (panel.width / panel.height) * (source.height / source.width)
+        #expect(abs(visible.midX - 0.5) < 1e-9)
+        #expect(abs(visible.width - width) < 1e-9)
+        #expect(visible.minY == 0 && visible.height == 1)
+    }
+
+    @Test func visibleSourceExcludesTheMatteAndProtectsTheWholeGroup() throws {
+        let panel = PrintGeometry.frames(.best, count: 1)[0]
+        let source = CGSize(width: 1600, height: 900)
+        let group = CGRect(x: 0.04, y: 0.3, width: 0.92, height: 0.3)
+        let interest = CGRect(x: 0, y: 0.1, width: 0.06, height: 0.1)
+        let visible = try PrintGeometry.visibleSource(in: source, panel: panel,
+                                                     protectedArea: group, focalArea: interest)
+        #expect(visible == CGRect(x: 0, y: 0, width: 1, height: 1))
+    }
+
+    @Test func visibleSourceRejectsInvalidInputs() {
+        let source = CGSize(width: 540, height: 960)
+        let panel = PrintGeometry.frames(.triptych, count: 3)[0]
+        let outside = CGRect(x: 0.8, y: 0.1, width: 0.5, height: 0.4)
+        for size in [CGSize.zero, CGSize(width: -10, height: 960), CGSize(width: 540, height: CGFloat.nan)] {
+            #expect(throws: FilmError.invalidFrame) {
+                try PrintGeometry.visibleSource(in: size, panel: panel, protectedArea: nil, focalArea: nil)
+            }
+        }
+        for box in [CGRect.zero, .infinite, .null, panel.offsetBy(dx: -1, dy: 0)] {
+            #expect(throws: FilmError.invalidFrame) {
+                try PrintGeometry.visibleSource(in: source, panel: box, protectedArea: nil, focalArea: nil)
+            }
+        }
+        #expect(throws: FilmError.invalidFrame) {
+            try PrintGeometry.visibleSource(in: source, panel: panel, protectedArea: outside, focalArea: nil)
+        }
+        #expect(throws: FilmError.invalidFrame) {
+            try PrintGeometry.visibleSource(in: source, panel: panel, protectedArea: nil, focalArea: outside)
+        }
+    }
+
     @Test func attentionRetainsAFlowerNearTheTopWithoutIntroducingBorders() throws {
         let source = CGRect(x: 0, y: 0, width: 540, height: 960)
         let slot = CGRect(x: 8, y: 8, width: 522, height: 622)

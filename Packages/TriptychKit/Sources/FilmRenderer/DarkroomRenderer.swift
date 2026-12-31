@@ -24,8 +24,11 @@ public actor DarkroomRenderer {
     /// No audio access or file creation while scrubbing. The source image is
     /// the requested movie frame, not the potentially different camera JPEG.
     public func preview(layout: PrintLayout, exposures: [Exposure], mood: Mood) async throws -> CGImage {
-        let frames = PrintGeometry.frames(layout, count: exposures.count,
-                                          tall: Set(exposures.indices.filter { exposures[$0].prefersPortrait }))
+        try await preview(PrintComposition(layout: layout, exposures: exposures), mood: mood)
+    }
+
+    public func preview(_ plan: PrintComposition, mood: Mood) async throws -> CGImage {
+        let frames = plan.frames, exposures = plan.exposures
         guard !frames.isEmpty else { throw FilmError.invalidPlan }
         // Reuse only the current proof's movie frames across dial movements.
         // The cache cannot outlive an explicit clear even if decoding is in flight.
@@ -59,8 +62,13 @@ public actor DarkroomRenderer {
     public func render(layout: PrintLayout, exposures: [Exposure], mood: Mood,
                        audioIndex: Int?, directory: URL,
                        progress: @Sendable (Double) -> Void) async throws -> LivePair {
-        let frames = PrintGeometry.frames(layout, count: exposures.count,
-                                          tall: Set(exposures.indices.filter { exposures[$0].prefersPortrait }))
+        try await render(PrintComposition(layout: layout, exposures: exposures), mood: mood,
+                         audioIndex: audioIndex, directory: directory, progress: progress)
+    }
+
+    public func render(_ plan: PrintComposition, mood: Mood, audioIndex: Int?, directory: URL,
+                       progress: @Sendable (Double) -> Void) async throws -> LivePair {
+        let frames = plan.frames, exposures = plan.exposures, layout = plan.layout
         guard !frames.isEmpty, directory.isFileURL,
               audioIndex.map(exposures.indices.contains) ?? true else { throw FilmError.invalidPlan }
         // The actor can be reentered between AV calls. Never overlap encoders

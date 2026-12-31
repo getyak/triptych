@@ -11,6 +11,8 @@ public struct Moment: Sendable {
     public internal(set) var protectedArea: CGRect?
     public let hasAudio: Bool
     public let score: Int
+    /// Original movie display dimensions after applying the track transform.
+    public internal(set) var uprightSize: CGSize? = nil
     public internal(set) var prefersPortrait = false
     public internal(set) var focalArea: CGRect? = nil
 
@@ -210,8 +212,16 @@ public struct PrintRecipe: Sendable, Codable, Equatable {
     private let edit: PrintEdit
     private let frames: [Frame]
     private let recipeVersion: Int
+    private let adjustedPanels: [CGRect]?
 
-    public init?(_ edit: PrintEdit, in direction: Direction) {
+    /// Changing film or sound must not recompose a saved portrait.
+    public func matchesFraming(of other: PrintRecipe) -> Bool {
+        recipeVersion == other.recipeVersion && adjustedPanels == other.adjustedPanels
+            && edit.layout == other.edit.layout && edit.indices == other.edit.indices && frames == other.frames
+    }
+
+    public init?(_ edit: PrintEdit, in direction: Direction, adjustedPanels: [CGRect]? = nil) {
+        self.adjustedPanels = adjustedPanels
         guard edit.indices.allSatisfy(direction.shots.indices.contains) else { return nil }
         self.edit = edit
         self.frames = edit.indices.map { index in
@@ -219,6 +229,7 @@ public struct PrintRecipe: Sendable, Codable, Equatable {
             return Frame(time: edit.peaks[index] ?? shot.peak, bounds: shot.protectedArea,
                          sound: shot.hasAudio, tall: shot.prefersPortrait, focus: shot.focalArea)
         }
-        self.recipeVersion = 7
+        // Unchanged v7 layouts remain identical to already saved proofs.
+        self.recipeVersion = adjustedPanels == nil ? 7 : 8
     }
 }

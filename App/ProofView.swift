@@ -1,5 +1,6 @@
 import DesignSystem
 import FilmRenderer
+import LinkPresentation
 import MediaEngine
 import PhotosUI
 import SwiftUI
@@ -43,7 +44,7 @@ struct ProofView: View {
     @Environment(\.scenePhase) private var phase
     @State private var receipt = false
     @State private var sharing = false
-    @State private var saveFromReceipt = false
+    @State private var receiptAction: Receipt.Action?
     @State private var touch = 1
     @State private var needsHint = true
     @State private var drag: CGFloat = 0
@@ -117,13 +118,25 @@ struct ProofView: View {
             if canHide { room.focused = true }
         }
         .sheet(isPresented: $sharing) {
-            if let photo = room.live { SharePrint(photo: photo).roomPrivacy() }
+            if let photo = room.live, let cover = room.preview {
+                SharePrint(photo: photo, cover: cover, title: edit.layout.title).roomPrivacy()
+            }
         }
         .sheet(isPresented: $receipt, onDismiss: {
-            if saveFromReceipt { saveFromReceipt = false; room.save() }
+            let action = receiptAction
+            receiptAction = nil
+            guard interactive, room.live != nil else { return }
+            switch action {
+            case .share where room.saved: sharing = true
+            case .save where !room.saved: room.save()
+            default: break
+            }
         }) {
-            Receipt(room: room, edit: edit) { saveFromReceipt = true; receipt = false }
-                .roomPrivacy().presentationDetents([.large]).presentationDragIndicator(.visible)
+            Receipt(room: room, edit: edit) { action in
+                receiptAction = action
+                receipt = false
+            }
+            .roomPrivacy().presentationDetents([.large]).presentationDragIndicator(.visible)
         }
         .sheet(isPresented: Binding(get: { room.adjusting != nil }, set: { if !$0 { room.adjusting = nil } })) {
             if let slot = room.adjusting {
@@ -149,7 +162,10 @@ struct ProofView: View {
                                 Text("LIVE").font(.caption.bold().monospaced())
                                 if !room.hasSound { Image(systemName: "speaker.slash.fill").font(.caption2) }
                             }.padding(.horizontal, 10)
-                            Image(systemName: room.playing ? "stop.fill" : "livephoto")
+                            HStack(spacing: 3) {
+                                Image(systemName: room.playing ? "stop.fill" : "livephoto")
+                                if !room.hasSound { Image(systemName: "speaker.slash.fill").font(.caption2) }
+                            }.font(.callout).padding(.horizontal, 4)
                         }.target()
                     }.filmGlass()
                     .accessibilityLabel(room.playing ? "停止播放" : room.hasSound ? "播放有声实况" : "播放无声实况")
@@ -261,8 +277,7 @@ struct ProofView: View {
                 && room.queued.isEmpty && !type.isAccessibilitySize {
                 Text("横滑换母版  ·  点画格换片或调帧  ·  长按播放")
                     .font(.footnote.weight(.medium))
-                    .shadow(color: .black, radius: 3)
-                    .allowsHitTesting(false)
+                    .printCaption().allowsHitTesting(false)
             }
             if room.saved || !room.queued.isEmpty {
                 ViewThatFits(in: .horizontal) {
@@ -307,7 +322,7 @@ struct ProofView: View {
         if room.saved {
             Label("已存到照片", systemImage: "checkmark.circle.fill")
                 .font(.subheadline.weight(.medium))
-                .shadow(color: .black, radius: 3)
+                .printCaption()
                 .onAppear { AccessibilityNotification.Announcement("已存到照片").post() }
         }
         if !room.queued.isEmpty {
@@ -336,26 +351,24 @@ struct ProofView: View {
     }
 
     private var adjustments: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 12) {
             if room.draft?.session.canUndo == true {
                 Button { room.change { $0.undo() } } label: {
-                    Text("撤销").padding(.horizontal, 13).target()
+                    Text("撤销").padding(.horizontal, 11).target()
                 }
-                .accessibilityIdentifier("proof.undo")
-                Rectangle().fill(.primary.opacity(0.35)).frame(width: 1, height: 16)
-                    .accessibilityHidden(true)
+                .filmGlass().accessibilityIdentifier("proof.undo")
             }
             Menu {
                 ForEach(edit.indices.indices, id: \.self) { i in
                     Button("第 \(i + 1) 格") { room.playing = false; room.adjusting = i }
                 }
             } label: {
-                Text("调帧").padding(.horizontal, 13).target()
+                Text("调帧").padding(.horizontal, 11).target()
             }
-            .accessibilityLabel("微调关键帧")
+            .filmGlass().accessibilityLabel("微调关键帧")
             .disabled(panels != room.displayedPanels)
         }
-        .font(.subheadline.weight(.medium)).filmGlass()
+        .font(.subheadline.weight(.medium))
     }
 
     private var layoutChoices: some View {
@@ -505,6 +518,10 @@ private struct LiveSurface: UIViewRepresentable {
 private extension View {
     func target() -> some View { frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }
     func filmGlass() -> some View { modifier(FilmGlass()) }
+    func printCaption() -> some View {
+        padding(.horizontal, 12).padding(.vertical, 6)
+            .background(Darkroom.canvas, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+    }
 }
 
 private struct FilmGlass: ViewModifier {
@@ -519,10 +536,36 @@ private struct FilmGlass: ViewModifier {
     }
 }
 
+/// The sheet thumbnail describes the print. The only attachment remains
+/// the verified Live Photo, including when invoked from the receipt.
+private final class PrintItem: NSObject, UIActivityItemSource {
+    let photo: PHLivePhoto
+    let metadata: LPLinkMetadata
+
+    @MainActor init(photo: PHLivePhoto, cover: CGImage, title: String) {
+        self.photo = photo
+        metadata = LPLinkMetadata()
+        super.init()
+        metadata.title = "\(title) · 实况照片"
+        metadata.imageProvider = NSItemProvider(object: UIImage(cgImage: cover))
+    }
+
+    func activityViewControllerPlaceholderItem(_ controller: UIActivityViewController) -> Any { photo }
+
+    func activityViewController(_ controller: UIActivityViewController,
+                                itemForActivityType activityType: UIActivity.ActivityType?) -> Any? { photo }
+
+    func activityViewControllerLinkMetadata(_ controller: UIActivityViewController) -> LPLinkMetadata? { metadata }
+}
+
 private struct SharePrint: UIViewControllerRepresentable {
     let photo: PHLivePhoto
+    let cover: CGImage
+    let title: String
+
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: [photo], applicationActivities: nil)
+        let print = PrintItem(photo: photo, cover: cover, title: title)
+        return UIActivityViewController(activityItems: [print], applicationActivities: nil)
     }
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }

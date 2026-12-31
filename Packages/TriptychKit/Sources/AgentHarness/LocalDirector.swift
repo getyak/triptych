@@ -171,8 +171,8 @@ public actor LocalDirector {
             }
         }
         guard let winner else { throw ImportFailure.unavailable }
-        // One extra request per selected non-human shot. Attention guides
-        // placement inside the available crop only, never replaces a person.
+        // Attention guides the available crop only when no sample in the
+        // selected clip has a protected subject.
         var focalArea: CGRect?
         if union.isNull, let selectedFrame {
             focalArea = try await Self.attention(in: selectedFrame, deadline: deadline)
@@ -220,12 +220,85 @@ public actor LocalDirector {
     }
 
     private static func attention(in frame: CGImage, deadline: ContinuousClock.Instant) async throws -> CGRect? {
-        let attention = try? await GenerateAttentionBasedSaliencyImageRequest().perform(on: frame)
-        try check(deadline)
+        let attention = try await saliency(GenerateAttentionBasedSaliencyImageRequest(), frame, deadline)
         guard let strongest = attention?.salientObjects.first, strongest.confidence >= 0.4 else { return nil }
         let area = strongest.boundingBox.verticallyFlipped().cgRect.intersection(SubjectProtection.canvas)
-        return !area.isEmpty && area.width * area.height >= 0.035 ? area : nil
+        guard !area.isEmpty, area.width * area.height >= 0.035 else { return nil }
+
+        // A long attention box can span multiple objects. Its midpoint can
+        // land between them and crop away the smaller subject at the edge.
+        if let edge = EdgeFocus(area, portrait: frame.height > frame.width),
+           let objects = try await saliency(GenerateObjectnessBasedSaliencyImageRequest(), frame, deadline) {
+            for object in objects.salientObjects.sorted(by: { $0.confidence > $1.confidence }) {
+                let detail = object.boundingBox.verticallyFlipped().cgRect.intersection(SubjectProtection.canvas)
+                if edge.accepts(detail, confidence: object.confidence) { return detail }
+            }
+        }
+        return area
     }
+
+    struct EdgeFocus {
+        private let region: CGRect
+        private let portrait: Bool
+        private let leading: Bool
+
+        init?(_ region: CGRect, portrait: Bool) {
+            let near = portrait ? region.minY : region.minX
+            let far = 1 - (portrait ? region.maxY : region.maxX)
+            guard (portrait ? region.height : region.width) > 0.5,
+                  min(near, far) <= 0.1, max(near, far) >= 0.2 else { return nil }
+            self.region = region
+            self.portrait = portrait
+            self.leading = near < far
+        }
+
+        func accepts(_ box: CGRect, confidence: Float) -> Bool {
+            let size = box.width * box.height
+            guard confidence >= 0.3, !box.isEmpty, size >= 0.035 else { return false }
+            let overlap = region.intersection(box)
+            let near = portrait ? box.minY : box.minX
+            let far = 1 - (portrait ? box.maxY : box.maxX)
+            return overlap.width * overlap.height >= size * 0.9
+                && (portrait ? box.height < region.height / 2 : box.width < region.width / 2)
+                && (leading ? near : far) <= 0.1
+        }
+    }
+
+    private static func saliency<R: ImageProcessingRequest>(
+        _ request: R, _ image: CGImage, _ deadline: ContinuousClock.Instant
+    ) async throws -> SaliencyImageObservation? where R.Result == SaliencyImageObservation {
+        try check(deadline)
+        let observation: SaliencyImageObservation?
+        do {
+            observation = try await request.perform(on: image)
+        } catch {
+            try check(deadline)
+            #if targetEnvironment(simulator)
+            guard let cpu = cpuSaliency(request) else { return nil }
+            observation = try? await cpu.perform(on: image)
+            #else
+            return nil
+            #endif
+        }
+        try check(deadline)
+        return observation
+    }
+
+    #if targetEnvironment(simulator) || os(macOS)
+    static func cpuSaliency<R: ImageProcessingRequest>(_ request: R) -> R? where R.Result == SaliencyImageObservation {
+        var retry = request
+        let stages = request.supportedComputeStageDevices
+        guard stages[.main] != nil else { return nil }
+        for (stage, devices) in stages {
+            guard let cpu = devices.first(where: {
+                if case .cpu = $0 { return true }
+                return false
+            }) else { return nil }
+            retry.setComputeDevice(cpu, for: stage)
+        }
+        return retry
+    }
+    #endif
 
     private static func coverTime(asset: AVAsset, range: CMTimeRange) async throws -> Double? {
         let marker = "mdta/com.apple.quicktime.still-image-time"

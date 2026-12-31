@@ -180,14 +180,62 @@ import Vision
         await #expect(throws: CancellationError.self) { try await task.value }
     }
 
+    @Test func broadOffCenterAttentionRefinesOnlyToADistinctObjectAtTheSameEdge() throws {
+        let broad = CGRect(x: 0.1, y: 0.04, width: 0.8, height: 0.6)
+        let edge = try #require(LocalDirector.EdgeFocus(broad, portrait: true))
+        let close = CGRect(x: 0.25, y: 0.05, width: 0.25, height: 0.2)
+        #expect(edge.accepts(close, confidence: 0.5))
+        #expect(!edge.accepts(close, confidence: 0.1))
+        #expect(!edge.accepts(broad, confidence: 1))
+        #expect(!edge.accepts(close.offsetBy(dx: 0, dy: 0.3), confidence: 1))
+        #expect(!edge.accepts(close.offsetBy(dx: -0.25, dy: 0), confidence: 1))
+        #expect(LocalDirector.EdgeFocus(close, portrait: true) == nil)
+        #expect(LocalDirector.EdgeFocus(broad.offsetBy(dx: 0, dy: 0.16), portrait: true) == nil)
+        #expect(LocalDirector.EdgeFocus(SubjectProtection.canvas, portrait: true) == nil)
+        let right = try #require(LocalDirector.EdgeFocus(
+            CGRect(x: 0.36, y: 0.15, width: 0.6, height: 0.7), portrait: false
+        ))
+        #expect(right.accepts(CGRect(x: 0.75, y: 0.4, width: 0.2, height: 0.3), confidence: 0.6))
+    }
+
     #if os(macOS)
-    @Test func simulatorFallbackRequiresBothCPURequestsAndHonorsCancellation() async throws {
+    private func flatFrame() throws -> CGImage {
         let bitmap = try #require(CGContext(data: nil, width: 216, height: 384, bitsPerComponent: 8,
                                             bytesPerRow: 216 * 4, space: CGColorSpaceCreateDeviceRGB(),
                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
         bitmap.setFillColor(gray: 0.5, alpha: 1)
         bitmap.fill(CGRect(x: 0, y: 0, width: 216, height: 384))
-        let sample = try #require(bitmap.makeImage())
+        return try #require(bitmap.makeImage())
+    }
+
+    @Test func simulatorFallbackPinsBothSaliencyRequestsToSupportedCPUStages() async throws {
+        let sample = try flatFrame()
+        func check<R: ImageProcessingRequest>(_ request: R) async throws where R.Result == SaliencyImageObservation {
+            let canRun = request.supportedComputeStageDevices
+            let supported = canRun[.main] != nil && canRun.values.allSatisfy { devices in
+                devices.contains { device in
+                    if case .cpu = device { return true }
+                    return false
+                }
+            }
+            let fallback = LocalDirector.cpuSaliency(request)
+            #expect((fallback != nil) == supported)
+            guard let fallback else { return }
+            for stage in canRun.keys {
+                guard case .cpu? = fallback.computeDevice(for: stage) else {
+                    Issue.record("Vision must use the CPU for every reported stage")
+                    return
+                }
+            }
+            let observation = try await fallback.perform(on: sample)
+            #expect(observation.heatMap.size.width > 0)
+        }
+        try await check(GenerateAttentionBasedSaliencyImageRequest())
+        try await check(GenerateObjectnessBasedSaliencyImageRequest())
+    }
+
+    @Test func simulatorFallbackRequiresBothCPURequestsAndHonorsCancellation() async throws {
+        let sample = try flatFrame()
         let result = try await SubjectProtection.retryOnCPU(sample)
         #expect(result.expression == nil)
         #expect(!result.people)

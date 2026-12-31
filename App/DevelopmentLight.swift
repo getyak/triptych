@@ -15,7 +15,8 @@ final class DevelopmentLight {
     }
 
     func start() {
-        guard live == nil, ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+        if let live, Activity<Development>.activities.contains(where: { $0.id == live }) { return }
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         latest = .init(phase: .preparing, percent: 0)
         live = try? Activity.request(attributes: Development(id: UUID()), content: content, pushType: nil).id
     }
@@ -33,6 +34,10 @@ final class DevelopmentLight {
             await previous?.value
             await Self.publish(live, snapshot, end: false)
         }
+    }
+
+    func pause() {
+        advance(.paused, latest.percent)
     }
 
     func end(_ phase: Development.Phase) {

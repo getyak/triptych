@@ -97,7 +97,7 @@ struct FrameSheet: View {
     @State private var time = 0.0
     @State private var preview: CGImage?
     @State private var unavailable = false
-    @State private var loupe = Loupe()
+    @Environment(\.scenePhase) private var phase
 
     var body: some View {
         if let edit = room.edit, let direction = room.direction, edit.indices.indices.contains(slot) {
@@ -123,11 +123,12 @@ struct FrameSheet: View {
                     }
                     .frame(maxWidth: .infinity).frame(height: 178)
                     .background(.black, in: RoundedRectangle(cornerRadius: 10))
-                    .task(id: time) {
+                    .task(id: phase == .active ? time : -1) {
+                        guard phase == .active else { preview = nil; return }
                         guard let url = room.movie(for: index), range.contains(time) else { return }
                         do {
                             try await Task.sleep(for: .milliseconds(36))
-                            let image = try await loupe.frame(url, time: time)
+                            let image = try await Loupe.frame(url, time: time)
                             try Task.checkCancellation()
                             preview = image
                             unavailable = false
@@ -168,27 +169,18 @@ struct FrameSheet: View {
     }
 }
 
-private actor Loupe {
-    private var generator: AVAssetImageGenerator?
-    private var origin = CMTime.zero
-
-    func frame(_ url: URL, time: Double) async throws -> CGImage {
-        if generator == nil {
-            let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
-            guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw PhotoIssue.invalid }
-            let range = try await track.load(.timeRange)
-            try Task.checkCancellation()
-            origin = max(.zero, range.start)
-            let source = AVAssetImageGenerator(asset: asset)
-            source.appliesPreferredTrackTransform = true
-            source.maximumSize = CGSize(width: 720, height: 720)
-            source.requestedTimeToleranceBefore = .zero
-            source.requestedTimeToleranceAfter = .zero
-            generator = source
-        }
-        guard let generator else { throw PhotoIssue.invalid }
+private enum Loupe {
+    @concurrent static func frame(_ url: URL, time: Double) async throws -> CGImage {
+        let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw PhotoIssue.invalid }
+        let range = try await track.load(.timeRange)
         try Task.checkCancellation()
-        let requested = origin + CMTime(seconds: time, preferredTimescale: 60_000)
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 720, height: 720)
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        let requested = max(.zero, range.start) + CMTime(seconds: time, preferredTimescale: 60_000)
         return try await generator.image(at: requested).image
     }
 }

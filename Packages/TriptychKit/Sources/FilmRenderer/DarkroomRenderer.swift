@@ -49,7 +49,7 @@ public actor DarkroomRenderer {
         try checkResources()
         lastProof = cache
         let print = try lab.image(images, frames: frames, exposures: exposures, mood: mood,
-                                  phase: 0, halo: useHalo, scale: 0.5)
+                                  phase: 0, halo: true, scale: 0.5)
         return try snapshot(print)
     }
 
@@ -113,7 +113,7 @@ public actor DarkroomRenderer {
         let writer = try PrintWriter(pair: pair, sound: sound)
         defer { writer.cancel() }
         try writer.start(cover: cover)
-        let halo = useHalo
+        // Low power may slow a print, but it must not change a saved recipe.
         for frame in 0..<window.count {
             try checkResources()
             guard .now < deadline else { throw FilmError.timedOut }
@@ -124,7 +124,7 @@ public actor DarkroomRenderer {
             try checkResources()
             let frameImage = try autoreleasepool {
                 let image = try lab.image(images, frames: frames, exposures: exposures, mood: mood,
-                                          phase: frame - window.cover, halo: halo)
+                                          phase: frame - window.cover, halo: true)
                 if frame == window.cover {
                     try LiveMetadata.writeStill(snapshot(image), to: pair)
                 }
@@ -147,10 +147,6 @@ public actor DarkroomRenderer {
     private func checkResources() throws {
         try Task.checkCancellation()
         guard ProcessInfo.processInfo.thermalState != .critical else { throw FilmError.coolingDown }
-    }
-
-    private var useHalo: Bool {
-        ProcessInfo.processInfo.thermalState != .serious && !ProcessInfo.processInfo.isLowPowerModeEnabled
     }
 
     private func snapshot(_ image: CIImage) throws -> CGImage {

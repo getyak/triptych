@@ -54,7 +54,7 @@ struct ProofView: View {
     private var canHide: Bool {
         interactive && !voiceOver && !switchControl && !type.isAccessibilitySize && !receipt && !ending
             && !room.playing && room.adjusting == nil && !touching && room.failure == nil
-            && room.live != nil && room.draft?.session.canUndo != true && phase == .active
+            && room.live != nil && room.queued.isEmpty && room.draft?.session.canUndo != true && phase == .active
     }
     private var idleKey: Int { canHide && controls ? touch : 0 }
 
@@ -101,14 +101,14 @@ struct ProofView: View {
             if canHide { room.focused = true }
         }
         .sheet(isPresented: $sharing) {
-            if let photo = room.live { SharePrint(photo: photo) }
+            if let photo = room.live { SharePrint(photo: photo).roomPrivacy() }
         }
         .sheet(isPresented: $receipt) {
-            Receipt(room: room, edit: edit).presentationDetents([.medium, .large])
+            Receipt(room: room, edit: edit).roomPrivacy().presentationDetents([.medium, .large])
         }
         .sheet(isPresented: Binding(get: { room.adjusting != nil }, set: { if !$0 { room.adjusting = nil } })) {
             if let slot = room.adjusting {
-                FrameSheet(room: room, slot: slot).presentationDetents([.height(448), .large])
+                FrameSheet(room: room, slot: slot).roomPrivacy().presentationDetents([.height(448), .large])
             }
         }
     }
@@ -225,6 +225,9 @@ struct ProofView: View {
                 Label("已存到照片", systemImage: "checkmark.circle.fill").font(.subheadline)
                     .foregroundStyle(Darkroom.paper)
                     .onAppear { AccessibilityNotification.Announcement("已存到照片").post() }
+            }
+            if !room.queued.isEmpty {
+                QueueMenu(room: room).disabled(!interactive)
             }
             if room.pending {
                 Text("上次保存时中断。请先在「照片」中确认结果。")

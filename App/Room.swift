@@ -38,6 +38,9 @@ final class Room {
     var playing = false
     var focused = false
     var adjusting: Int?
+    private(set) var queued: [UUID] = []
+    private var query = UUID()
+    private var grace: UIBackgroundTaskIdentifier = .invalid
     var count: Int { roll?.pairs.count ?? 0 }
     var edit: PrintEdit? { draft?.session.current }
     var saved: Bool {
@@ -54,7 +57,9 @@ final class Room {
 
     func active() {
         foreground = true
+        endGrace()
         dial.prepare()
+        if roll != nil { refreshQueue() }
         guard !closing, !saving, !picker, !busy else { return }
         if roll == nil { load() }
         else if live == nil && failure == nil { resume() }
@@ -66,10 +71,40 @@ final class Room {
         dial.stop()
         Task { await renderer.clearPreview() }
         guard !closing, !saving, busy else { return }
+        // Only finish work the foreground user already started. No lock-screen
+        // access to protected sources and no expectation of extra runtime.
+        if grace == .invalid && UIApplication.shared.isProtectedDataAvailable {
+            grace = UIApplication.shared.beginBackgroundTask(withName: "Triptych") { [weak self] in
+                self?.suspend()
+            }
+        }
+        if grace == .invalid { suspend() }
+    }
+
+    private func endGrace() {
+        if grace != .invalid {
+            UIApplication.shared.endBackgroundTask(grace)
+            grace = .invalid
+        }
+    }
+
+    func suspend() {
+        endGrace()
+        guard !foreground, !closing, !saving, busy else { return }
         revision = UUID()
         work?.cancel()
         busy = false
-        light.end(.paused)
+        light.pause()
+    }
+
+    private func refreshQueue() {
+        let stamp = UUID()
+        query = stamp
+        Task {
+            guard let ids = try? await inbox.pending(), stamp == query, roll != nil else { return }
+            queued = ids
+            if !ids.isEmpty { focused = false }
+        }
     }
 
     func picked(_ result: Result<Void, Error>?) {
@@ -97,10 +132,13 @@ final class Room {
 
     func resume() {
         guard !saving, !closing, !busy else { return }
-        if draft != nil { develop() } else { load() }
+        if draft != nil {
+            if foreground { light.start() }
+            develop()
+        } else { load() }
     }
 
-    private func load(today: Bool = false) {
+    private func load(today: Bool = false, preferred: UUID? = nil) {
         guard !busy, !saving, !closing, draft == nil else { return }
         let id = UUID()
         revision = id
@@ -121,14 +159,21 @@ final class Room {
                 if today { try await library.today(into: inbox) }
                 try Task.checkCancellation()
                 if roll == nil {
-                    let next = try await inbox.claim()
+                    let next: ImportedRoll?
+                    if let preferred { next = try await inbox.claim(id: preferred) }
+                    else { next = try await inbox.claim() }
                     guard id == revision else {
                         if let next { try? await inbox.release(next, discard: false) }
                         return
                     }
                     roll = next
                 }
-                guard let roll else { busy = false; return }
+                guard let roll else {
+                    busy = false
+                    endGrace()
+                    return
+                }
+                refreshQueue()
                 if foreground { light.start() }
                 light.advance(.selecting, 10)
                 let result = try await director.develop(roll.pairs) { [weak self] fraction in
@@ -144,7 +189,9 @@ final class Room {
                 develop(first: true)
             } catch {
                 guard id == revision else { return }
+                if !foreground { suspend(); return }
                 busy = false
+                endGrace()
                 light.end(.failed)
                 if roll == nil { notify(error) }
                 else {
@@ -251,11 +298,14 @@ final class Room {
                 progress = 100
                 busy = false
                 light.end(.ready)
+                endGrace()
                 if first { dial.fire(.eject) }
             } catch {
                 await files.retire(building)
                 guard revision == id else { return }
+                if !foreground { suspend(); return }
                 busy = false
+                endGrace()
                 light.end(.failed)
                 switch error {
                 case FilmError.coolingDown: failure = "手机温度偏高，请稍后继续显影。"
@@ -303,9 +353,11 @@ final class Room {
         }
     }
 
-    func finish() {
+    func finish(switchingTo next: UUID? = nil) {
         guard !saving, !closing, let roll else { return }
         closing = true
+        endGrace()
+        query = UUID()
         revision = UUID()
         playing = false
         light.end(.paused)
@@ -313,9 +365,11 @@ final class Room {
         Task {
             await work?.value
             do {
-                try await inbox.release(roll, discard: true)
+                if next != nil, let draft { try await files.record(draft, id: roll.id) }
+                try await inbox.release(roll, discard: next == nil)
                 await renderer.clearPreview()
-                await files.forget(roll.id)
+                if next == nil { await files.forget(roll.id) }
+                queued = []
                 live = nil
                 preview = nil
                 pair = nil
@@ -329,11 +383,11 @@ final class Room {
                 failure = nil
                 busy = false
                 closing = false
-                if foreground { load() }
+                if foreground { load(preferred: next) }
             } catch {
                 busy = false
                 closing = false
-                failure = "未能清除本地草稿，请解锁并重试。"
+                failure = "未能更新本地草稿，请解锁并重试。"
             }
         }
     }

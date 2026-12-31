@@ -42,13 +42,12 @@ struct DarkroomView: View {
             default: room.playing = false
             }
         }
-        .overlay {
-            if phase != .active {
-                Darkroom.canvas.ignoresSafeArea().overlay { Image(systemName: "livephoto").font(.title) }
-            }
+        .roomPrivacy()
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
+            room.suspend()
         }
         .sheet(isPresented: $room.picker) {
-            LiveImportPicker(completion: room.picked).preferredColorScheme(.dark)
+            LiveImportPicker(completion: room.picked).preferredColorScheme(.dark).roomPrivacy()
         }
         .alert("今日旅程", isPresented: Binding(get: { room.alert != nil }, set: { if !$0 { room.alert = nil } })) {
             if room.offerSettings, let url = URL(string: UIApplication.openSettingsURLString) {
@@ -68,6 +67,9 @@ struct DarkroomView: View {
             if let failure = room.failure {
                 Text(failure).multilineTextAlignment(.center)
                 Button("重新显影") { room.resume() }.buttonStyle(.glassProminent)
+                if !room.queued.isEmpty {
+                    QueueMenu(room: room)
+                }
                 Button("结束这组") { ending = true }.frame(minHeight: 44)
             } else {
                 Text(room.closing ? "收起暗房" : room.progress < 10 ? "准备原片" : room.progress < 50 ? "挑选瞬间" : "正在显影")
@@ -173,5 +175,39 @@ struct TriptychShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(intent: OpenToday(), phrases: ["打开 \(.applicationName) 的今日旅程"],
                     shortTitle: "今日旅程", systemImageName: "livephoto")
+    }
+}
+
+extension View {
+    func roomPrivacy() -> some View { modifier(PrivateSurface()) }
+}
+
+/// Each presented sheet has its own host above the root view's privacy cover.
+private struct PrivateSurface: ViewModifier {
+    @Environment(\.scenePhase) private var phase
+    func body(content: Content) -> some View {
+        content.overlay {
+            if phase != .active {
+                Darkroom.canvas.ignoresSafeArea()
+                    .overlay { Image(systemName: "livephoto").font(.title).foregroundStyle(Darkroom.paper) }
+                    .transition(.identity)
+            }
+        }
+    }
+}
+
+struct QueueMenu: View {
+    let room: Room
+    var body: some View {
+        Menu {
+            ForEach(Array(room.queued.enumerated().reversed()), id: \.element) { index, id in
+                Button(index == room.queued.count - 1 ? "第 \(index + 1) 组 · 最近导入" : "第 \(index + 1) 组") {
+                    room.finish(switchingTo: id)
+                }
+            }
+        } label: {
+            Label("保留草稿，切换旅程（\(room.queued.count)）", systemImage: "tray.full")
+                .font(.subheadline.weight(.medium)).frame(minHeight: 44)
+        }.buttonStyle(.glass)
     }
 }

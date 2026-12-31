@@ -7,7 +7,7 @@ import SwiftUI
 public struct IntakeProgress: View {
     private let fromShare: Bool
     private let completion: @MainActor (Result<Void, Error>?) -> Void
-    @State private var providers: [NSItemProvider]
+    @State private var selection: IntakeSelection<NSItemProvider>
     @State private var choosing = false
     @State private var work: Task<Void, Never>?
     @State private var received = 0
@@ -18,7 +18,7 @@ public struct IntakeProgress: View {
 
     public init(providers: [NSItemProvider], fromShare: Bool,
                 completion: @escaping @MainActor (Result<Void, Error>?) -> Void) {
-        _providers = State(initialValue: providers)
+        _selection = State(initialValue: IntakeSelection(providers))
         self.fromShare = fromShare
         self.completion = completion
     }
@@ -27,14 +27,13 @@ public struct IntakeProgress: View {
         ZStack {
             Darkroom.canvas.ignoresSafeArea()
             if choosing {
-                SystemPicker { selection in
+                SystemPicker { providers in
                     guard choosing, !finished else { return }
                     choosing = false
                     // Cancel keeps the failure visible. A new selection replaces
                     // the entire failed batch, never appending the shared stills.
-                    guard !selection.isEmpty else { return }
-                    providers = selection
-                    start()
+                    guard !providers.isEmpty else { return }
+                    start(replacing: IntakeSelection(providers))
                 }
             } else {
                 status
@@ -64,15 +63,15 @@ public struct IntakeProgress: View {
                             primary("完成") { finish(.success(())) }
                         }
                     } else {
-                        Text("正在接收  \(received) / \(providers.count)")
+                        Text("正在接收  \(received) / \(selection.count)")
                             .monospacedDigit().font(.headline)
-                        ProgressView(value: Double(received), total: Double(max(1, providers.count)))
+                        ProgressView(value: Double(received), total: Double(max(1, selection.count)))
                             .tint(Darkroom.amber)
                             .accessibilityLabel("已核验的实况照片")
                         Text("原片保留在「照片」中").font(.callout).foregroundStyle(.secondary)
                     }
                     if !accepted {
-                        Button(failure == nil ? "取消" : "关闭") {
+                        Button("取消") {
                             if let work { work.cancel() }
                             else { finish(nil) }
                         }
@@ -91,6 +90,35 @@ public struct IntakeProgress: View {
 
     @ViewBuilder
     private func recovery(for issue: IntakeError) -> some View {
+        if let problem = selection.problem(for: issue) {
+            let number = problem.position == problem.originalPosition
+                ? "第 \(problem.position) 张"
+                : "当前第 \(problem.position) 张（原选第 \(problem.originalPosition) 张）"
+            if case .shortVideo = issue {
+                Text("\(number)实况的动态画面不足 1.8 秒。")
+            } else {
+                Text("读不到\(number)实况的动态画面。")
+            }
+            if problem.canSkip {
+                Text("跳过后将重新检查其余 \(selection.count - 1) 张，原片不变。")
+                    .font(.callout).foregroundStyle(.secondary)
+                primary("跳过第 \(problem.position) 张，继续显影") {
+                    guard failure == issue, let remaining = selection.skipping(problem) else { return }
+                    start(replacing: remaining)
+                }
+                Button("重新选择全部") { reselect(issue) }.buttonStyle(.glass)
+            } else {
+                Text("至少需要 3 张完整实况，请换掉这张再试。")
+                    .font(.callout).foregroundStyle(.secondary)
+                primary("重新选择全部") { reselect(issue) }
+            }
+        } else {
+            otherRecovery(for: issue)
+        }
+    }
+
+    @ViewBuilder
+    private func otherRecovery(for issue: IntakeError) -> some View {
         if fromShare && issue == .stillOnly {
             Text("iOS 没有传来实况的动态部分。这组还没导入，请重新选择 3–30 张实况照片。")
         } else if fromShare && issue == .incomplete {
@@ -99,15 +127,12 @@ public struct IntakeProgress: View {
             Text(issue.localizedDescription)
         }
         if !fromShare {
-            primary("重新选择") { finish(.failure(issue)) }
+            primary("重新选择") { reselect(issue) }
         } else if issue == .storage {
             primary("重试") { start() }
         } else {
-            primary("重新选择实况") {
-                guard work == nil, !finished, !accepted else { return }
-                choosing = true
-            }
-            .accessibilityHint("只会接收这次选择的实况照片")
+            primary("重新选择实况") { reselect(issue) }
+                .accessibilityHint("只会接收这次选择的实况照片")
             if issue == .unavailable {
                 Button("重试") { start() }.buttonStyle(.glass)
             }
@@ -123,11 +148,18 @@ public struct IntakeProgress: View {
         .tint(Darkroom.amber)
     }
 
-    private func start() {
+    private func reselect(_ issue: IntakeError) {
+        guard work == nil, !finished, !accepted, failure == issue else { return }
+        if fromShare { choosing = true }
+        else { finish(.failure(issue)) }
+    }
+
+    private func start(replacing replacement: IntakeSelection<NSItemProvider>? = nil) {
         guard work == nil, !choosing, !accepted, !finished else { return }
+        let batch = (replacement ?? selection).items
+        if let replacement { selection = replacement }
         received = 0
         failure = nil
-        let batch = providers
         work = Task {
             defer { work = nil }
             do {

@@ -18,6 +18,18 @@ import Testing
         }
     }
 
+    @Test func exactAutomaticPeakSurvivesRoundingAtTheTrailingMargin() {
+        for frames in [55, 57, 58, 59, 73] {
+            let duration = Double(frames) / 30
+            let peak = Double(frames - 27) / 30
+            let scale = FrameStripScale(range: 0.9...(duration - 0.9))
+            #expect(scale.accepts(peak, automatic: true))
+            #expect(scale.accepts(peak, automatic: false) == scale.range.contains(peak))
+            #expect(!scale.accepts(peak + 1 / 60_000.0, automatic: true))
+            #expect(!scale.accepts(.nan, automatic: true))
+        }
+    }
+
     @Test func aShortClipAndCollapsedLayoutNeverLeaveTheSource() {
         let fixed = FrameStripScale(range: 0.9...0.9)
         #expect(fixed.samples == Array(repeating: 0.9, count: 9))

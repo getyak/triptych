@@ -214,6 +214,8 @@ struct FrameSheet: View {
                         }
                     }
                     .frame(maxWidth: .infinity).frame(height: 270)
+                    // Clipping the enlarged image does not limit its hit region.
+                    .allowsHitTesting(false)
                     .task(id: phase == .active ? index : -1) {
                         thumbnails = []
                         guard phase == .active, adjustable, let url = room.movie(for: index) else { return }
@@ -225,7 +227,8 @@ struct FrameSheet: View {
                         guard phase == .active else { proof = nil; return }
                         failed = nil
                         guard proof?.choice != choice else { return }
-                        guard let url = room.movie(for: index), range.contains(time) else {
+                        guard let url = room.movie(for: index),
+                              scale.accepts(time, automatic: choice.manual == nil) else {
                             failed = choice
                             return
                         }
@@ -287,6 +290,8 @@ struct FrameSheet: View {
             Label(original ? "放大取景" : "查看原幅", systemImage: original ? "viewfinder" : "rectangle.inset.filled")
                 .font(.subheadline.weight(.medium)).frame(minHeight: 44)
         }
+        .buttonStyle(.plain)
+        .contentShape(Rectangle())
         .accessibilityIdentifier("frame.compare")
     }
 

@@ -7,6 +7,16 @@ public struct FrameStripScale: Sendable, Equatable {
 
     public init(range: ClosedRange<Double>) { self.range = range }
 
+    /// A director-selected CMTime can land exactly on the trailing margin
+    /// even when subtracting two Doubles puts the endpoint one ULP earlier.
+    /// Keep manual choices strict so they round-trip through PrintSession.
+    public func accepts(_ time: Double, automatic: Bool) -> Bool {
+        guard time.isFinite else { return false }
+        if range.contains(time) { return true }
+        guard automatic, time >= range.lowerBound else { return false }
+        return time - range.upperBound <= 4 * range.upperBound.ulp
+    }
+
     public var samples: [Double] {
         (0..<Self.count).map { value(Double($0) / Double(Self.count - 1)) }
     }

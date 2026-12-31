@@ -38,8 +38,12 @@ public struct Direction: Sendable {
     }
 
     public func alternatives(for index: Int) -> [Int] {
-        guard shots.indices.contains(index) else { return [] }
-        return ranked.filter { $0 != index && shots[index].matches(shots[$0]) }
+        guard let position = ranked.firstIndex(of: index) else { return [] }
+        // Continue after the displayed shot so repeated taps can reach every match.
+        return (1..<ranked.count).compactMap { offset in
+            let candidate = ranked[(position + offset) % ranked.count]
+            return shots[index].matches(shots[candidate]) ? candidate : nil
+        }
     }
 
     init(shots: [Moment]) throws {

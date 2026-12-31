@@ -44,6 +44,25 @@ import Testing
         #expect(direction.alternatives(for: Int.min).isEmpty)
     }
 
+    @Test func repeatedSwapsCycleEverySimilarShotInRankOrder() throws {
+        // 3 → 0 → 2 → 3. Unrelated shot 1 ranks second globally.
+        let shots = [shot(8_800, hash: 1), shot(8_900, hash: .max),
+                     shot(8_700, hash: 3), shot(9_000)]
+        let direction = try Direction(shots: shots)
+        let order = Dictionary(uniqueKeysWithValues: PrintLayout.allCases.map { ($0, direction.indices(for: $0)) })
+        var session = try PrintSession(order: order, count: shots.count)
+        session.select(.best)
+        #expect(session.current.indices == [3])
+        for next in [0, 2, 3, 0, 2, 3] {
+            let current = try #require(session.current.indices.first)
+            let alternatives = direction.alternatives(for: current)
+            #expect(Set(alternatives) == Set([0, 2, 3]).subtracting([current]))
+            let changed = session.replace(slot: 0, alternatives: alternatives)
+            #expect(changed)
+            #expect(session.current.indices == [next])
+        }
+    }
+
     @Test func verifierRejectsUnrenderableMoments() throws {
         let a = shot(7500)
         let b = shot(7400)

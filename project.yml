@@ -1,0 +1,94 @@
+name: Triptych
+options:
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+packages:
+  TriptychKit:
+    path: Packages/TriptychKit
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    TARGETED_DEVICE_FAMILY: "1"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    PRODUCT_PREFIX: com.getyak.triptych
+    TRIPTYCH_GROUP: group.$(PRODUCT_PREFIX)
+    GENERATE_INFOPLIST_FILE: YES
+    SUPPORTS_MACCATALYST: NO
+    CODE_SIGN_STYLE: Automatic
+    LOCALIZATION_PREFERS_STRING_CATALOGS: YES
+    DEVELOPMENT_LANGUAGE: zh-Hans
+targetTemplates:
+  Extension:
+    type: app-extension
+    platform: iOS
+    settings:
+      base:
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+targets:
+  Triptych:
+    type: application
+    platform: iOS
+    sources: [App]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(PRODUCT_PREFIX)
+        CODE_SIGN_ENTITLEMENTS: Config/Shared.entitlements
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Triptych
+        INFOPLIST_KEY_NSSupportsLiveActivities: YES
+        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: 为你从允许访问的实况照片中整理今日旅程。
+        INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: 将你确认的实况作品另存到相册，保留原片。
+    dependencies:
+      - target: TriptychShare
+        embed: true
+      - target: TriptychActivity
+        embed: true
+      - package: TriptychKit
+        product: DesignSystem
+      - package: TriptychKit
+        product: MediaEngine
+      - package: TriptychKit
+        product: FilmRenderer
+      - package: TriptychKit
+        product: AgentHarness
+      - package: TriptychKit
+        product: LiveActivityKit
+      - package: TriptychKit
+        product: AppIntentsKit
+  TriptychShare:
+    templates: [Extension]
+    sources: [Extensions/Share]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(PRODUCT_PREFIX).share
+        CODE_SIGN_ENTITLEMENTS: Config/Shared.entitlements
+        INFOPLIST_FILE: Config/Share.plist
+    dependencies:
+      - package: TriptychKit
+        product: MediaEngine
+      - package: TriptychKit
+        product: DesignSystem
+  TriptychActivity:
+    templates: [Extension]
+    sources: [Extensions/LiveActivity]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(PRODUCT_PREFIX).activity
+        INFOPLIST_FILE: Config/Activity.plist
+    dependencies:
+      - package: TriptychKit
+        product: LiveActivityKit
+schemes:
+  Triptych:
+    build:
+      targets:
+        Triptych: all
+    run:
+      config: Debug
+    archive:
+      config: Release

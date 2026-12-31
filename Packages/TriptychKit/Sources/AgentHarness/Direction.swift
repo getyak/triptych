@@ -219,6 +219,6 @@ public struct PrintRecipe: Sendable, Codable, Equatable {
             return Frame(time: edit.peaks[index] ?? shot.peak, bounds: shot.protectedArea,
                          sound: shot.hasAudio, tall: shot.prefersPortrait, focus: shot.focalArea)
         }
-        self.recipeVersion = 6
+        self.recipeVersion = 7
     }
 }

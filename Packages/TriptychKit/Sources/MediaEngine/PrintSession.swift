@@ -55,7 +55,20 @@ public struct PrintSession: Codable, Sendable {
         current = next
     }
 
-    public var canUndo: Bool { history[current.layout]?.isEmpty == false }
+    public enum UndoKind: Sendable, Equatable { case replacement, mood, frame, sound }
+
+    /// Inspect the actual undo stack so an open draft and a restored one
+    /// describe the same operation, without persisting a second history.
+    public var undoKind: UndoKind? {
+        guard let last = history[current.layout]?.last else { return nil }
+        if last.indices != current.indices { return .replacement }
+        if last.peaks != current.peaks { return .frame }
+        if last.mood != current.mood { return .mood }
+        if last.muted != current.muted { return .sound }
+        return nil
+    }
+
+    public var canUndo: Bool { undoKind != nil }
     public mutating func undo() {
         if let edit = history[current.layout]?.popLast() { current = edit }
     }

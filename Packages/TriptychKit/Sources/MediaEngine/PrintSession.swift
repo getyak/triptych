@@ -83,9 +83,15 @@ public struct PrintSession: Codable, Sendable {
 
     public mutating func setMood(_ mood: Mood) { change { $0.mood = mood } }
     public mutating func toggleMute() { change { $0.muted.toggle() } }
-    public mutating func setPeak(_ seconds: Double, slot: Int, duration: Double) {
-        guard current.indices.indices.contains(slot), seconds.isFinite, duration.isFinite,
-              seconds >= 0.9, seconds <= duration - 0.9 else { return }
+
+    /// A manual choice stays explicit even if its time equals the suggestion.
+    /// Passing nil removes only this source's override and restores automatic focus.
+    public mutating func setPeak(_ seconds: Double?, slot: Int, duration: Double) {
+        guard current.indices.indices.contains(slot) else { return }
+        if let seconds {
+            guard seconds.isFinite, duration.isFinite,
+                  seconds >= 0.9, seconds <= duration - 0.9 else { return }
+        }
         change { $0.peaks[$0.indices[slot]] = seconds }
     }
 

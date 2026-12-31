@@ -83,7 +83,8 @@ struct ProofView: View {
                             LinearGradient(stops: [
                                 .init(color: .black.opacity(0.6), location: 0),
                                 .init(color: .clear, location: 0.18),
-                                .init(color: .clear, location: 0.67),
+                                .init(color: .clear, location: 0.62),
+                                .init(color: .black.opacity(0.57), location: 0.84),
                                 .init(color: .black.opacity(0.85), location: 1)
                             ], startPoint: .top, endPoint: .bottom)
                             .ignoresSafeArea().allowsHitTesting(false)
@@ -286,7 +287,7 @@ struct ProofView: View {
     }
 
     @ViewBuilder private var editingTools: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 11) {
             if type.isAccessibilitySize {
                 Menu(edit.layout.title) { layoutChoices }
             } else {
@@ -296,7 +297,7 @@ struct ProofView: View {
             if room.draft?.session.canUndo == true {
                 Button { room.change { $0.undo() } } label: {
                     Label("撤销", systemImage: "arrow.uturn.backward")
-                        .labelStyle(.titleAndIcon).font(.subheadline.weight(.medium)).target()
+                        .labelStyle(.titleAndIcon).font(.subheadline.weight(.medium)).fixedSize().target()
                 }.accessibilityIdentifier("proof.undo")
             }
             Menu {
@@ -305,7 +306,7 @@ struct ProofView: View {
                 }
             } label: {
                 Label("调帧", systemImage: "timeline.selection")
-                    .font(.subheadline.weight(.medium)).labelStyle(.titleAndIcon).target()
+                    .font(.subheadline.weight(.medium)).labelStyle(.titleAndIcon).fixedSize().target()
             }
             .accessibilityLabel("微调关键帧")
             .disabled(panels != room.displayedPanels)

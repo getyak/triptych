@@ -273,6 +273,30 @@ final class Room {
         return roll.pairs[index].movie
     }
 
+    /// Run the same framing pass used by the print, on a disposable copy of
+    /// the edit. Scrubbing must not add undo steps or change the saved print.
+    func framing(at seconds: Double, slot: Int, source: CGSize) async throws -> CGRect {
+        guard let roll, let direction, var session = draft?.session,
+              session.current.indices.indices.contains(slot) else { throw FilmError.invalidPlan }
+        let tag = revision
+        let current = session.current
+        let index = current.indices[slot]
+        let shot = direction.shots[index]
+        if seconds != (current.peaks[index] ?? shot.peak) {
+            session.setPeak(seconds, slot: slot, duration: shot.duration)
+            guard session.current.peaks[index] == seconds else { throw FilmError.invalidPlan }
+        }
+        let framing = try await director.reframed(direction, for: session.current, pairs: roll.pairs)
+        try Task.checkCancellation()
+        guard revision == tag, edit == current, adjusting == slot else { throw CancellationError() }
+        let tall = current.indices.indices.filter { framing.shots[current.indices[$0]].prefersPortrait }
+        let panels = PrintGeometry.frames(current.layout, count: current.indices.count, tall: Set(tall))
+        guard panels.indices.contains(slot) else { throw FilmError.invalidPlan }
+        let chosen = framing.shots[index]
+        return try PrintGeometry.visibleSource(in: source, panel: panels[slot],
+                                               protectedArea: chosen.protectedArea, focalArea: chosen.focalArea)
+    }
+
     func seek(_ seconds: Double, slot: Int) {
         guard let edit, let direction, edit.indices.indices.contains(slot) else { return }
         let duration = direction.shots[edit.indices[slot]].duration

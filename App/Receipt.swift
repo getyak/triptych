@@ -148,6 +148,7 @@ struct FrameSheet: View {
     @State private var preview: CGImage?
     @State private var thumbnails: [CGImage] = []
     @State private var shownTime: Double?
+    @State private var crop: CGRect?
     @State private var unavailable = false
     @Environment(\.scenePhase) private var phase
 
@@ -171,6 +172,9 @@ struct FrameSheet: View {
                     ZStack {
                         if let preview {
                             Image(decorative: preview, scale: 1).resizable().scaledToFit()
+                                .overlay {
+                                    if let crop, shownTime == time { FramingMask(crop: crop) }
+                                }
                                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         } else if unavailable {
                             Text("无法预览这一帧").font(.callout)
@@ -194,8 +198,15 @@ struct FrameSheet: View {
                             try Task.checkCancellation()
                             guard phase == .active, requestedTime == time else { return }
                             preview = image
-                            shownTime = requestedTime
+                            shownTime = nil
+                            crop = nil
                             unavailable = false
+                            let source = CGSize(width: image.width, height: image.height)
+                            let bounds = try await room.framing(at: requestedTime, slot: slot, source: source)
+                            try Task.checkCancellation()
+                            guard phase == .active, requestedTime == time else { return }
+                            crop = bounds
+                            shownTime = requestedTime
                         } catch {
                             if !Task.isCancelled, phase == .active, requestedTime == time {
                                 preview = nil
@@ -211,15 +222,16 @@ struct FrameSheet: View {
                             step(1, range: range)
                         }
                     }
-                    Text(adjustable ? "保留前后各 0.9 秒动态。每次微调 1/30 秒。" : "可调范围不足一帧，保留当前时刻。")
-                        .font(.footnote).foregroundStyle(.secondary)
+                    Text(adjustable ? "金框内为成片范围  ·  每次微调 1/30 秒" : "可调范围不足一帧，保留当前时刻。")
+                        .font(.footnote).foregroundStyle(.primary.opacity(0.82))
                     HStack {
                         if adjustable {
                             Button("还原建议") { time = moment.peak }.frame(minHeight: 44)
                         }
                         Spacer()
                         Button {
-                            if time != start { room.seek(time, slot: slot) }
+                            guard shownTime == time else { return }
+                            if adjustable && time != start { room.seek(time, slot: slot) }
                             dismiss()
                         } label: {
                             Text(adjustable ? "应用" : "完成").fontWeight(.semibold).foregroundStyle(.black)
@@ -243,6 +255,24 @@ struct FrameSheet: View {
         } label: {
             Image(systemName: amount < 0 ? "minus" : "plus").frame(width: 44, height: 44)
         }.accessibilityLabel(amount < 0 ? "提前三十分之一秒" : "推迟三十分之一秒")
+    }
+}
+
+private struct FramingMask: View {
+    let crop: CGRect
+
+    var body: some View {
+        Canvas { context, size in
+            let bounds = CGRect(origin: .zero, size: size)
+            let frame = crop.applying(.init(scaleX: size.width, y: size.height)).intersection(bounds)
+            guard !frame.isEmpty else { return }
+            var outside = Path(bounds)
+            outside.addRect(frame)
+            context.fill(outside, with: .color(.black.opacity(0.56)), style: FillStyle(eoFill: true))
+            context.stroke(Path(frame.insetBy(dx: 0.8, dy: 0.8)), with: .color(Darkroom.amber), lineWidth: 1.6)
+        }
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
     }
 }
 

@@ -62,6 +62,13 @@ public enum PrintGeometry {
                     CGRect(x: 542, y: 1440, width: 538, height: 480)
                 ]
             }
+            if tall.contains(1) || tall.contains(2) {
+                return [
+                    CGRect(x: 0, y: 0, width: 1080, height: 960),
+                    CGRect(x: 0, y: 964, width: 538, height: 956),
+                    CGRect(x: 542, y: 964, width: 538, height: 956)
+                ]
+            }
             return [
                 CGRect(x: 0, y: 0, width: 1080, height: 1150),
                 CGRect(x: 0, y: 1154, width: 538, height: 766),
@@ -78,8 +85,14 @@ public enum PrintGeometry {
                 if count == 3 || count - cells.count == 1 {
                     cells.append(row)
                 } else {
-                    cells.append(CGRect(x: 0, y: row.minY, width: 538, height: row.height))
-                    cells.append(CGRect(x: 542, y: row.minY, width: 538, height: row.height))
+                    let left = tall.contains(cells.count)
+                    let right = tall.contains(cells.count + 1)
+                    // Account for 8px paper on each side before snapping the
+                    // protected column to even pixels in the video plane.
+                    let narrow = ((row.height - 16) * 9 / 32).rounded() * 2 + 16
+                    let split = left == right ? 538 : (left ? narrow : 1076 - narrow)
+                    cells.append(CGRect(x: 0, y: row.minY, width: split, height: row.height))
+                    cells.append(CGRect(x: split + 4, y: row.minY, width: 1076 - split, height: row.height))
                 }
             }
             return cells.map { $0.insetBy(dx: 8, dy: 8) }

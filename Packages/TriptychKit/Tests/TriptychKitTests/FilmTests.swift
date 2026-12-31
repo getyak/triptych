@@ -70,6 +70,19 @@ struct FilmTests {
         #expect(hero[0].maxY + 4 == hero[1].minY)
     }
 
+    @Test func protectedContactAndHeroFramesUsePortraitProportions() {
+        let sheet = PrintGeometry.frames(.contact, count: 6, tall: [1, 2, 5])
+        for index in [1, 2, 5] {
+            let tile = sheet[index]
+            #expect(abs(tile.width / tile.height - 9.0 / 16) < 0.004)
+        }
+        #expect(sheet[0].maxX + 20 == sheet[1].minX)
+        #expect(sheet[2].maxX + 20 == sheet[3].minX)
+        let hero = PrintGeometry.frames(.hero, count: 3, tall: [1])
+        #expect(abs(hero[1].width / hero[1].height - 9.0 / 16) < 0.004)
+        #expect(hero[1].minY == hero[0].maxY + 4)
+    }
+
     @Test func templatesStayInsideEvenPixelBoundaries() {
         let page = CGRect(x: 0, y: 0, width: 1080, height: 1920)
         for layout in PrintLayout.allCases {

@@ -185,7 +185,7 @@ struct ProofView: View {
                             .frame(width: scale * rect.width, height: scale * rect.height)
                             .position(x: scale * rect.midX, y: scale * rect.midY)
                             .accessibilityElement()
-                            .accessibilityLabel("第 \(slot + 1) 格，原片 \(edit.indices[slot] + 1)")
+                            .accessibilityLabel("第 \(slot + 1) 格，导入第 \(edit.indices[slot] + 1) 张")
                             .accessibilityHint("有同组候选时换格，否则微调关键帧")
                             .accessibilityAddTraits(.isButton)
                             .accessibilityAction { room.replace(slot) }

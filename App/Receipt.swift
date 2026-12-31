@@ -77,7 +77,7 @@ struct Receipt: View {
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text("第 \(slot + 1) 格").font(.callout.weight(.medium))
-                Text("原片 \(index + 1)").font(.caption).foregroundStyle(.secondary)
+                Text("导入第 \(index + 1) 张").font(.caption).foregroundStyle(Darkroom.canvas.opacity(0.68))
             }
         }
     }
@@ -157,6 +157,8 @@ struct FrameSheet: View {
             let moment = direction.shots[index]
             let start = edit.peaks[index] ?? moment.peak
             let range = 0.9...max(0.9, moment.duration - 0.9)
+            let adjustable = range.upperBound - range.lowerBound >= (1 / 30.0) - 0.00001
+            let requestedTime = time
             ScrollView {
                 VStack(spacing: 14) {
                     HStack {
@@ -177,43 +179,50 @@ struct FrameSheet: View {
                     .frame(maxWidth: .infinity).frame(height: 270)
                     .task(id: phase == .active ? index : -1) {
                         thumbnails = []
-                        guard phase == .active, range.upperBound > range.lowerBound,
+                        guard phase == .active, adjustable,
                               let url = room.movie(for: index) else { return }
                         if let frames = try? await Loupe.strip(url, range: range), !Task.isCancelled {
                             thumbnails = frames
                         }
                     }
-                    .task(id: phase == .active ? time : -1) {
+                    .task(id: phase == .active ? requestedTime : -1) {
                         guard phase == .active else { preview = nil; shownTime = nil; return }
-                        guard let url = room.movie(for: index), range.contains(time) else { return }
+                        guard let url = room.movie(for: index), range.contains(requestedTime) else { return }
                         do {
                             try await Task.sleep(for: .milliseconds(36))
-                            let image = try await Loupe.frame(url, time: time)
+                            let image = try await Loupe.frame(url, time: requestedTime)
                             try Task.checkCancellation()
+                            guard phase == .active, requestedTime == time else { return }
                             preview = image
-                            shownTime = time
+                            shownTime = requestedTime
                             unavailable = false
                         } catch {
-                            if !Task.isCancelled { preview = nil; shownTime = nil; unavailable = true }
+                            if !Task.isCancelled, phase == .active, requestedTime == time {
+                                preview = nil
+                                shownTime = nil
+                                unavailable = true
+                            }
                         }
                     }
-                    if range.upperBound > range.lowerBound {
+                    if adjustable {
                         HStack {
                             step(-1, range: range)
                             FrameStrip(images: thumbnails, time: $time, range: range)
                             step(1, range: range)
                         }
                     }
-                    Text(range.upperBound > range.lowerBound ? "保留前后各 0.9 秒动态。每次微调 1/30 秒。" : "原片动态较短，只有一个可用时刻。")
+                    Text(adjustable ? "保留前后各 0.9 秒动态。每次微调 1/30 秒。" : "可调范围不足一帧，保留当前时刻。")
                         .font(.footnote).foregroundStyle(.secondary)
                     HStack {
-                        Button("还原建议") { time = moment.peak }.frame(minHeight: 44)
+                        if adjustable {
+                            Button("还原建议") { time = moment.peak }.frame(minHeight: 44)
+                        }
                         Spacer()
                         Button {
                             if time != start { room.seek(time, slot: slot) }
                             dismiss()
                         } label: {
-                            Text("应用").fontWeight(.semibold).foregroundStyle(.black)
+                            Text(adjustable ? "应用" : "完成").fontWeight(.semibold).foregroundStyle(.black)
                                 .frame(minWidth: 54, minHeight: 30)
                         }
                         .buttonStyle(.glassProminent).controlSize(.large)

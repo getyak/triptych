@@ -36,7 +36,19 @@ final class Room {
     var offerSettings = false
     var picker = false
     var alert: String?
-    var playing = false
+    #if DEBUG
+    private let measurements = ProofMeasurements()
+    #endif
+    var playing = false {
+        didSet {
+            #if DEBUG
+            if playing != oldValue {
+                if playing { measurements.start(.playback) }
+                else { measurements.finish(complete: foreground) }
+            }
+            #endif
+        }
+    }
     var focused = false
     var adjusting: Int?
     private(set) var queued: [UUID] = []
@@ -70,6 +82,9 @@ final class Room {
         foreground = false
         playing = false
         dial.stop()
+        #if DEBUG
+        measurements.finish(complete: false)
+        #endif
         Task { await renderer.clearPreview() }
         guard !closing, !saving, busy else { return }
         // Only finish work the foreground user already started. No lock-screen
@@ -176,6 +191,9 @@ final class Room {
                 }
                 refreshQueue()
                 if foreground { light.start() }
+                #if DEBUG
+                measurements.start(.first)
+                #endif
                 light.advance(.selecting, 10)
                 let result = try await director.develop(roll.pairs) { [weak self] fraction in
                     Task { @MainActor in self?.update(id, .selecting, 10 + Int(fraction * 40)) }
@@ -193,6 +211,9 @@ final class Room {
                 if !foreground { suspend(); return }
                 busy = false
                 endGrace()
+                #if DEBUG
+                measurements.finish(complete: false)
+                #endif
                 light.end(.failed)
                 if roll == nil { notify(error) }
                 else {
@@ -263,6 +284,9 @@ final class Room {
         playing = false
         live = nil
         pair = nil
+        #if DEBUG
+        if !first { measurements.start(.edit) }
+        #endif
         progress = first ? 50 : 0
         busy = true
         failure = nil
@@ -284,6 +308,9 @@ final class Room {
                     tall: Set(exposures.indices.filter { exposures[$0].prefersPortrait })
                 )
                 preview = image
+                #if DEBUG
+                measurements.preview()
+                #endif
                 update(id, .printing, 70)
                 if !first { try await Task.sleep(for: .milliseconds(360)) }
                 let directory = try await files.folder()
@@ -302,6 +329,9 @@ final class Room {
                 live = photo
                 progress = 100
                 busy = false
+                #if DEBUG
+                measurements.finish(complete: true)
+                #endif
                 light.end(.ready)
                 endGrace()
                 if first { dial.fire(.eject) }
@@ -311,6 +341,9 @@ final class Room {
                 if !foreground { suspend(); return }
                 busy = false
                 endGrace()
+                #if DEBUG
+                measurements.finish(complete: false)
+                #endif
                 light.end(.failed)
                 switch error {
                 case FilmError.coolingDown: failure = "手机温度偏高，请稍后继续显影。"
@@ -364,6 +397,9 @@ final class Room {
     func finish(switchingTo next: UUID? = nil) {
         guard !saving, !closing, let roll else { return }
         closing = true
+        #if DEBUG
+        measurements.finish(complete: false)
+        #endif
         endGrace()
         query = UUID()
         revision = UUID()

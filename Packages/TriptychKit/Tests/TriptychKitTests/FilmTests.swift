@@ -83,6 +83,26 @@ struct FilmTests {
         #expect(hero[0].maxY + 4 == hero[1].minY)
     }
 
+    @Test func consecutiveClosingPortraitsShareTheLastRowWithoutClipping() throws {
+        let frames = PrintGeometry.frames(.triptych, count: 3, tall: [1, 2])
+        #expect(frames[0].width == PrintGeometry.canvas.width)
+        #expect(frames[1].minY == frames[0].maxY + 4)
+        #expect(frames[2].minY == frames[1].minY)
+        #expect(frames[2].minX == frames[1].maxX + 4)
+        let source = CGRect(x: 0, y: 0, width: 540, height: 960)
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+        for slot in frames.suffix(2) {
+            let fit = try PrintGeometry.placement(source: source, slot: slot, protectedArea: full)
+            let visible = source.applying(fit)
+            #expect(slot.contains(visible))
+            #expect(visible.width >= slot.width - 1)
+            #expect(visible.height >= slot.height - 1)
+        }
+        let opening = PrintGeometry.frames(.triptych, count: 3, tall: [0, 1])
+        #expect(PrintGeometry.frames(.triptych, count: 3, tall: [0, 1, 2]) == opening)
+        #expect(PrintGeometry.frames(.triptych, count: 3, tall: [0, 2]) == opening)
+    }
+
     @Test func protectedContactAndHeroFramesUsePortraitProportions() {
         let sheet = PrintGeometry.frames(.contact, count: 6, tall: [1, 2, 5])
         for index in [1, 2, 5] {

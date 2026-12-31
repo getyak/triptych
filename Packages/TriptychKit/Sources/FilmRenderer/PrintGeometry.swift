@@ -43,7 +43,8 @@ public enum PrintGeometry {
         case .triptych:
             // Preserve the story order. A full-height subject in a narrow strip
             // otherwise occupies only a third of the canvas width.
-            if tall.contains(0) || tall.contains(1) {
+            // Consecutive closing portraits belong on the lower row together.
+            if tall.contains(0) || (tall.contains(1) && !tall.contains(2)) {
                 return [
                     CGRect(x: 0, y: 0, width: 538, height: 956),
                     CGRect(x: 542, y: 0, width: 538, height: 956),

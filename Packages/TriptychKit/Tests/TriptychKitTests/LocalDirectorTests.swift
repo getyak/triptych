@@ -2,6 +2,7 @@ import AVFoundation
 import Foundation
 import MediaEngine
 import Testing
+import Vision
 @testable import AgentHarness
 
 @Suite struct LocalDirectorTests {
@@ -178,6 +179,36 @@ import Testing
         }
         await #expect(throws: CancellationError.self) { try await task.value }
     }
+
+    #if os(macOS)
+    @Test func simulatorFallbackRequiresBothCPURequestsAndHonorsCancellation() async throws {
+        let bitmap = try #require(CGContext(data: nil, width: 216, height: 384, bitsPerComponent: 8,
+                                            bytesPerRow: 216 * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        bitmap.setFillColor(gray: 0.5, alpha: 1)
+        bitmap.fill(CGRect(x: 0, y: 0, width: 216, height: 384))
+        let sample = try #require(bitmap.makeImage())
+        let result = try await SubjectProtection.retryOnCPU(sample)
+        #expect(result.expression == nil)
+        #expect(!result.people)
+        if let (faces, bodies) = SubjectProtection.cpuRequests() {
+            guard case .cpu? = faces.computeDevice(for: .main),
+                  case .cpu? = bodies.computeDevice(for: .main) else {
+                Issue.record("Both detectors must use the CPU")
+                return
+            }
+            #expect(!bodies.upperBodyOnly)
+            #expect(result.bounds == nil)
+        } else {
+            #expect(result.bounds == SubjectProtection.canvas)
+        }
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await SubjectProtection.retryOnCPU(sample)
+        }
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
+    }
+    #endif
 
     @Test func faceProtectionHasHeadroomAndClipsToImage() {
         let left = SubjectProtection.face(CGRect(x: 0.01, y: 0.25, width: 0.1, height: 0.5))

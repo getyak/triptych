@@ -14,7 +14,10 @@ struct SubjectProtection {
                width: box.width * 1.24, height: box.height * 1.32).intersection(canvas)
     }
 
+    private static let unmeasured = Self(bounds: canvas, expression: nil, people: false)
+
     static func inspect(_ image: CGImage) async throws -> Self {
+        try Task.checkCancellation()
         var humans = DetectHumanRectanglesRequest()
         humans.upperBodyOnly = false
         do {
@@ -22,32 +25,79 @@ struct SubjectProtection {
                 DetectFaceCaptureQualityRequest(), humans
             )
             try Task.checkCancellation()
-            var union = CGRect.null
-            var scores: [Int] = []
-            for observation in faces {
-                union = union.union(face(observation.boundingBox.cgRect))
+            return measured(faces, bodies, scoreFaces: true)
+        } catch {
+            try Task.checkCancellation()
+            #if targetEnvironment(simulator)
+            // A simulator may lack the default inference backend. Retry both
+            // detectors together once, with no quality model or partial results.
+            return try await retryOnCPU(image)
+            #else
+            return unmeasured
+            #endif
+        }
+    }
+
+    #if targetEnvironment(simulator) || os(macOS)
+    static func cpuRequests() -> (DetectFaceRectanglesRequest, DetectHumanRectanglesRequest)? {
+        func configure<R: VisionRequest>(_ request: inout R) -> Bool {
+            let stages = request.supportedComputeStageDevices
+            guard stages[.main] != nil else { return false }
+            for (stage, devices) in stages {
+                guard let cpu = devices.first(where: {
+                    if case .cpu = $0 { return true }
+                    return false
+                }) else { return false }
+                request.setComputeDevice(cpu, for: stage)
+            }
+            return true
+        }
+        guard DetectFaceRectanglesRequest.supportedRevisions.contains(.revision3),
+              DetectHumanRectanglesRequest.supportedRevisions.contains(.revision2) else { return nil }
+        var faces = DetectFaceRectanglesRequest(.revision3)
+        var bodies = DetectHumanRectanglesRequest(.revision2)
+        bodies.upperBodyOnly = false
+        guard configure(&faces), configure(&bodies) else { return nil }
+        return (faces, bodies)
+    }
+
+    static func retryOnCPU(_ image: CGImage) async throws -> Self {
+        try Task.checkCancellation()
+        guard let (faces, bodies) = cpuRequests() else { return unmeasured }
+        do {
+            let (foundFaces, foundBodies) = try await ImageRequestHandler(image).perform(faces, bodies)
+            try Task.checkCancellation()
+            return measured(foundFaces, foundBodies, scoreFaces: false)
+        } catch {
+            try Task.checkCancellation()
+            return unmeasured
+        }
+    }
+    #endif
+
+    private static func measured(_ faces: [FaceObservation], _ bodies: [HumanObservation],
+                                 scoreFaces: Bool) -> Self {
+        guard !faces.isEmpty || !bodies.isEmpty else {
+            return Self(bounds: nil, expression: nil, people: false)
+        }
+        var union = CGRect.null
+        var scores: [Int] = []
+        for observation in faces {
+            union = union.union(face(observation.boundingBox.cgRect))
+            if scoreFaces {
                 let score = observation.captureQuality?.score ?? 0.5
                 scores.append(score.isFinite ? Int((min(1, max(0, score)) * 100).rounded()) : 50)
             }
-            for body in bodies {
-                let box = body.boundingBox.verticallyFlipped().cgRect
-                union = union.union(box.insetBy(dx: -0.04 * box.width, dy: -0.05 * box.height))
-            }
-            // Use the lower quintile, so a group is never judged by its best face.
-            let expression = scores.isEmpty ? nil : scores.sorted()[(scores.count - 1) / 5]
-            guard !faces.isEmpty || !bodies.isEmpty else {
-                return Self(bounds: nil, expression: nil, people: false)
-            }
-            let bounds = union.intersection(canvas)
-            guard !bounds.isEmpty, bounds.midX.isFinite, bounds.midY.isFinite else {
-                return Self(bounds: canvas, expression: nil, people: false)
-            }
-            return Self(bounds: bounds, expression: expression, people: true)
-        } catch {
-            try Task.checkCancellation()
-            // Absence of a measurement does not authorize a tighter crop.
-            return Self(bounds: canvas, expression: nil, people: false)
         }
+        for body in bodies {
+            let box = body.boundingBox.verticallyFlipped().cgRect
+            union = union.union(box.insetBy(dx: -0.04 * box.width, dy: -0.05 * box.height))
+        }
+        // Use the lower quintile, so a group is never judged by its best face.
+        let expression = scores.isEmpty ? nil : scores.sorted()[(scores.count - 1) / 5]
+        let bounds = union.intersection(canvas)
+        guard !bounds.isEmpty, bounds.midX.isFinite, bounds.midY.isFinite else { return unmeasured }
+        return Self(bounds: bounds, expression: expression, people: true)
     }
 }
 

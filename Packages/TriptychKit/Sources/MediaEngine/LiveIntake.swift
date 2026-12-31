@@ -87,17 +87,22 @@ extension ImportStore {
         try await copy(movie, to: movieURL)
         try Task.checkCancellation()
         let identifier = try Self.photoIdentifier(imageURL)
-        let asset = AVURLAsset(url: movieURL)
-        let duration = try await asset.load(.duration).seconds
-        guard duration.isFinite, duration > 0,
-              let track = try await asset.loadTracks(withMediaType: .video).first
-        else { throw IntakeError.incomplete }
-        let size = try await track.load(.naturalSize)
-        let transform = try await track.load(.preferredTransform)
+        let position = index + 1
+        let asset = AVURLAsset(url: movieURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        guard let track = try? await asset.loadTracks(withMediaType: .video).first,
+              let duration = try? await asset.load(.duration),
+              let (range, size, transform) = try? await track.load(.timeRange, .naturalSize, .preferredTransform)
+        else {
+            try Task.checkCancellation()
+            throw IntakeError.unreadableVideo(position: position)
+        }
+        try IntakeTiming.validate(duration: duration, video: range, position: position)
         guard size.width > 0, size.height > 0,
               [size.width, size.height, transform.a, transform.b, transform.c, transform.d,
                transform.tx, transform.ty].allSatisfy(\.isFinite),
-              transform.a * transform.d != transform.b * transform.c else { throw IntakeError.incomplete }
+              transform.a * transform.d != transform.b * transform.c else {
+            throw IntakeError.unreadableVideo(position: position)
+        }
         try Task.checkCancellation()
         let metadata = try await asset.load(.metadata)
         let markers = AVMetadataItem.metadataItems(from: metadata, filteredByIdentifier: .quickTimeMetadataContentIdentifier)

@@ -173,7 +173,7 @@ struct ProofView: View {
                     LiveSurface(photo: live, muted: !room.hasSound, playing: $room.playing)
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }
-                if controls && interactive {
+                if controls && interactive && panels == room.displayedPanels {
                     ForEach(Array(panels.enumerated()), id: \.offset) { slot, rect in
                         Color.clear.contentShape(Rectangle())
                             .frame(width: scale * rect.width, height: scale * rect.height)
@@ -219,7 +219,7 @@ struct ProofView: View {
             }
         let tap = SpatialTapGesture().onEnded { value in
             guard controls else { room.focused = false; return }
-            guard interactive, scale > 0 else { return }
+            guard interactive, scale > 0, panels == room.displayedPanels else { return }
             let point = CGPoint(x: value.location.x / scale, y: value.location.y / scale)
             if let slot = panels.firstIndex(where: { $0.contains(point) }) {
                 room.replace(slot)
@@ -291,6 +291,7 @@ struct ProofView: View {
                 }
             } label: { Image(systemName: "timeline.selection").target() }
             .accessibilityLabel("微调关键帧")
+            .disabled(panels != room.displayedPanels)
             if !voiceOver && !switchControl && !type.isAccessibilitySize {
                 Button { room.focused = true } label: { Image(systemName: "viewfinder").target() }
                     .accessibilityLabel("专注看图")

@@ -26,6 +26,7 @@ final class Room {
     private(set) var direction: Direction?
     private(set) var draft: Draft?
     private(set) var preview: CGImage?
+    private(set) var displayedPanels: [CGRect] = []
     private(set) var live: PHLivePhoto?
     private(set) var progress = 0
     private(set) var busy = false
@@ -53,7 +54,7 @@ final class Room {
         return direction.shots[edit.indices[lead]].hasAudio ? lead : nil
     }
     var hasSound: Bool { soundSlot != nil && edit?.muted == false }
-    var pending: Bool { draft?.pending != nil }
+    var pending: Bool { draft?.pending != nil || draft?.priorWrite == true }
 
     func active() {
         foreground = true
@@ -278,6 +279,10 @@ final class Room {
                 let image = try await renderer.preview(layout: edit.layout, exposures: exposures, mood: edit.mood)
                 try Task.checkCancellation()
                 guard revision == id else { return }
+                displayedPanels = PrintGeometry.frames(
+                    edit.layout, count: exposures.count,
+                    tall: Set(exposures.indices.filter { exposures[$0].prefersPortrait })
+                )
                 preview = image
                 update(id, .printing, 70)
                 if !first { try await Task.sleep(for: .milliseconds(360)) }
@@ -341,9 +346,11 @@ final class Room {
     }
 
     func resolveSave(alreadySaved: Bool) {
-        guard let roll, var copy = draft, let edit, let recipe = copy.pending, !saving, !closing else { return }
+        guard let roll, var copy = draft, let edit, pending, !saving, !closing else { return }
+        let recipe = copy.pending
+        copy.priorWrite = false
         copy.pending = nil
-        if alreadySaved { copy.saved[edit.layout] = recipe }
+        if alreadySaved, let recipe { copy.saved[edit.layout] = recipe }
         saving = true
         Task {
             defer { saving = false }
@@ -373,6 +380,7 @@ final class Room {
                 queued = []
                 live = nil
                 preview = nil
+                displayedPanels = []
                 pair = nil
                 await files.retire(folder)
                 folder = nil

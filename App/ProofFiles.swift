@@ -38,7 +38,7 @@ actor ProofFiles {
     func restore(_ id: UUID, durations: [Double]) throws -> Draft? {
         let file = try root().appending(path: id.uuidString + ".json")
         guard fm.fileExists(atPath: file.path) else { return nil }
-        let draft = try JSONDecoder().decode(Draft.self, from: Data(contentsOf: file))
+        let draft = try Draft.restore(Data(contentsOf: file))
         guard draft.session.isValid(durations: durations) else { throw PhotoIssue.invalid }
         return draft
     }
@@ -57,4 +57,20 @@ struct Draft: Codable, Sendable {
     var session: PrintSession
     var saved: [PrintLayout: PrintRecipe] = [:]
     var pending: PrintRecipe?
+    var priorWrite: Bool?
+
+    static func restore(_ data: Data) throws -> Draft {
+        let decoder = JSONDecoder()
+        if let draft = try? decoder.decode(Draft.self, from: data) { return draft }
+        // Older development builds did not record all recipe dependencies.
+        // Recover user edits, but never assert that a newly computed image is
+        // the one in Photos. Still ask about an interrupted transaction.
+        struct Legacy: Decodable {
+            let session: PrintSession
+            let pending: Pending?
+            struct Pending: Decodable {}
+        }
+        let old = try decoder.decode(Legacy.self, from: data)
+        return Draft(session: old.session, priorWrite: old.pending != nil)
+    }
 }

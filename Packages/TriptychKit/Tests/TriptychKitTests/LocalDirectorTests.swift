@@ -222,6 +222,20 @@ extension LocalDirectorTests {
         #expect(try FrameFeatures(first).detail < FrameFeatures(second).detail)
     }
 
+    @Test func handPickedMomentKeepsNewSubjectsAlongsideTheOriginalGroup() throws {
+        let first = CGRect(x: 0.1, y: 0.2, width: 0.2, height: 0.5)
+        let edge = CGRect(x: 0.82, y: 0.15, width: 0.17, height: 0.75)
+        let human = Moment(peak: 1.2, duration: 2.4, cover: nil, protectedArea: first,
+                           hasAudio: true, score: 8900, people: true, brightness: 128, fingerprint: 0)
+        let direction = try Direction(shots: [human, shot(7400), shot(7500)])
+        let changed = direction.applyingFocus([(0, nil, edge), (1, first, edge)])
+        #expect(changed.shots[0].protectedArea == first.union(edge))
+        #expect(changed.shots[1].protectedArea == edge)
+        #expect(changed.shots[1].focalArea == nil)
+        #expect(changed.applyingFocus([]).shots[0].protectedArea == first)
+        #expect(changed.applyingFocus([]).shots[1].protectedArea == nil)
+    }
+
     @Test func reframingUpdatesOnlyManualFocusAndRestoresOnUndo() async throws {
         let movie = movieURL()
         defer { try? FileManager.default.removeItem(at: movie) }

@@ -14,6 +14,7 @@ public actor LocalDirector {
         let movie: URL
         let ticks: Int64
         let area: CGRect?
+        let people: CGRect?
     }
     private var focusCache: [FocusSample] = []
     private var focusRevision = UUID()
@@ -36,11 +37,11 @@ public actor LocalDirector {
               edit.peaks.keys.allSatisfy(edit.indices.contains) else { throw ImportFailure.unavailable }
         let revision = focusRevision
         let deadline = ContinuousClock.now.advanced(by: .seconds(15))
-        var updates: [(index: Int, area: CGRect?)] = []
+        var updates: [(index: Int, focus: CGRect?, people: CGRect?)] = []
         var samples: [FocusSample] = []
         for index in edit.indices {
-            let shot = direction.shots[index]
-            guard let peak = edit.peaks[index], shot.protectedArea == nil else { continue }
+            let shot = direction.automaticShots[index]
+            guard let peak = edit.peaks[index], shot.protectedArea != SubjectProtection.canvas else { continue }
             guard peak.isFinite, peak >= 0.9, peak <= shot.duration - 0.9 else { throw ImportFailure.unavailable }
             let movie = pairs[index].movie
             let time = CMTime(seconds: peak, preferredTimescale: CMTimeScale(Timeline.timeScale))
@@ -52,12 +53,20 @@ public actor LocalDirector {
                 let image = try await Self.manualFrame(movie, at: time)
                 guard focusRevision == revision else { throw CancellationError() }
                 try Self.check(deadline)
-                let area = try await Self.attention(in: image, deadline: deadline)
+                // A person can enter the frame between the automatic samples.
+                // Never trade their protection for the new point of interest.
+                let subjects = try await SubjectProtection.inspect(image)
                 guard focusRevision == revision else { throw CancellationError() }
-                sample = FocusSample(movie: movie, ticks: time.value, area: area)
+                try Self.check(deadline)
+                var area: CGRect?
+                if subjects.bounds == nil, shot.protectedArea == nil {
+                    area = try await Self.attention(in: image, deadline: deadline)
+                    guard focusRevision == revision else { throw CancellationError() }
+                }
+                sample = FocusSample(movie: movie, ticks: time.value, area: area, people: subjects.bounds)
             }
             samples.append(sample)
-            updates.append((index, sample.area))
+            updates.append((index, sample.area, sample.people))
         }
 
         // Publish only a complete, uncancelled batch. Cache two full contact

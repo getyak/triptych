@@ -8,7 +8,7 @@ public struct Moment: Sendable {
     public let duration: Double
     public let cover: Double?
     /// Upright image coordinates with a top-left origin.
-    public let protectedArea: CGRect?
+    public internal(set) var protectedArea: CGRect?
     public let hasAudio: Bool
     public let score: Int
     public internal(set) var prefersPortrait = false
@@ -31,7 +31,7 @@ public struct Moment: Sendable {
 
 public struct Direction: Sendable {
     public private(set) var shots: [Moment]
-    private let automaticShots: [Moment]
+    let automaticShots: [Moment]
     private let boards: [PrintLayout: [Int]]
     private let ranked: [Int]
     private let scene: [Int]
@@ -52,11 +52,15 @@ public struct Direction: Sendable {
 
     // Each edit starts with the original focus, including when undoing the
     // previous edit. The verified boards and scene membership stay identical.
-    func applyingFocus(_ updates: [(index: Int, area: CGRect?)]) -> Direction {
+    func applyingFocus(_ updates: [(index: Int, focus: CGRect?, people: CGRect?)]) -> Direction {
         var result = self
         result.shots = automaticShots
-        for (index, area) in updates where automaticShots[index].protectedArea == nil {
-            result.shots[index].focalArea = area
+        for (index, focus, people) in updates where automaticShots.indices.contains(index) {
+            if let people {
+                let original = automaticShots[index].protectedArea ?? .null
+                result.shots[index].protectedArea = original.union(people)
+            }
+            result.shots[index].focalArea = result.shots[index].protectedArea == nil ? focus : nil
         }
         return result
     }
@@ -215,6 +219,6 @@ public struct PrintRecipe: Sendable, Codable, Equatable {
             return Frame(time: edit.peaks[index] ?? shot.peak, bounds: shot.protectedArea,
                          sound: shot.hasAudio, tall: shot.prefersPortrait, focus: shot.focalArea)
         }
-        self.recipeVersion = 5
+        self.recipeVersion = 6
     }
 }

@@ -23,6 +23,7 @@ final class Room {
     private var work: Task<Void, Never>?
     private var folder: URL?
     private var pair: LivePair?
+    private var printedRecipe: PrintRecipe?
     private(set) var direction: Direction?
     private(set) var draft: Draft?
     private(set) var preview: CGImage?
@@ -57,7 +58,7 @@ final class Room {
     var count: Int { roll?.pairs.count ?? 0 }
     var edit: PrintEdit? { draft?.session.current }
     var saved: Bool {
-        guard let edit, let direction, let recipe = PrintRecipe(edit, in: direction) else { return false }
+        guard let edit, let recipe = printedRecipe else { return false }
         return draft?.saved[edit.layout] == recipe
     }
     var soundSlot: Int? {
@@ -85,7 +86,7 @@ final class Room {
         #if DEBUG
         measurements.finish(complete: false)
         #endif
-        Task { await renderer.clearPreview() }
+        if !busy { releasePreviews() }
         guard !closing, !saving, busy else { return }
         // Only finish work the foreground user already started. No lock-screen
         // access to protected sources and no expectation of extra runtime.
@@ -95,6 +96,17 @@ final class Room {
             }
         }
         if grace == .invalid { suspend() }
+    }
+
+    private func releasePreviews() {
+        // Do not invalidate in-flight requests when a granted background
+        // interval is still completing the current foreground print.
+        Task {
+            guard !foreground, !busy else { return }
+            await renderer.clearPreview()
+            guard !foreground, !busy else { return }
+            await director.clearFocusCache()
+        }
     }
 
     private func endGrace() {
@@ -110,6 +122,7 @@ final class Room {
         revision = UUID()
         work?.cancel()
         busy = false
+        releasePreviews()
         light.pause()
     }
 
@@ -270,11 +283,6 @@ final class Room {
         guard let direction, let draft, let roll else { return }
         let edit = draft.session.current
         let audio = hasSound ? soundSlot : nil
-        let exposures = edit.indices.map { index in
-            let shot = direction.shots[index]
-            return Exposure(pair: roll.pairs[index], peak: edit.peaks[index] ?? shot.peak,
-                            protectedArea: shot.protectedArea, prefersPortrait: shot.prefersPortrait, focalArea: shot.focalArea)
-        }
         let id = UUID()
         revision = id
         let prior = work
@@ -284,6 +292,7 @@ final class Room {
         playing = false
         live = nil
         pair = nil
+        printedRecipe = nil
         #if DEBUG
         if !first { measurements.start(.edit) }
         #endif
@@ -300,6 +309,16 @@ final class Room {
                 try Task.checkCancellation()
                 if !first { try await Task.sleep(for: .milliseconds(65)) }
                 update(id, .aligning, 52)
+                let framing = try await director.reframed(direction, for: edit, pairs: roll.pairs)
+                try Task.checkCancellation()
+                guard id == revision else { return }
+                guard let recipe = PrintRecipe(edit, in: framing) else { throw FilmError.invalidPlan }
+                let exposures = edit.indices.map { index in
+                    let shot = framing.shots[index]
+                    return Exposure(pair: roll.pairs[index], peak: edit.peaks[index] ?? shot.peak,
+                                    protectedArea: shot.protectedArea, prefersPortrait: shot.prefersPortrait,
+                                    focalArea: shot.focalArea)
+                }
                 let image = try await renderer.preview(layout: edit.layout, exposures: exposures, mood: edit.mood)
                 try Task.checkCancellation()
                 guard revision == id else { return }
@@ -325,6 +344,7 @@ final class Room {
                 try Task.checkCancellation()
                 guard id == revision else { throw CancellationError() }
                 folder = directory
+                printedRecipe = recipe
                 pair = result
                 live = photo
                 progress = 100
@@ -334,6 +354,7 @@ final class Room {
                 #endif
                 light.end(.ready)
                 endGrace()
+                if !foreground { releasePreviews() }
                 if first { dial.fire(.eject) }
             } catch {
                 await files.retire(building)
@@ -358,7 +379,7 @@ final class Room {
 
     func save() {
         guard !saving, !saved, !pending, !busy, !closing, live != nil,
-              let pair, let roll, let edit, let direction, let recipe = PrintRecipe(edit, in: direction),
+              let pair, let roll, let edit, let recipe = printedRecipe,
               var copy = draft else { return }
         playing = false
         saving = true
@@ -412,12 +433,14 @@ final class Room {
                 if next != nil, let draft { try await files.record(draft, id: roll.id) }
                 try await inbox.release(roll, discard: next == nil)
                 await renderer.clearPreview()
+                await director.clearFocusCache()
                 if next == nil { await files.forget(roll.id) }
                 queued = []
                 live = nil
                 preview = nil
                 displayedPanels = []
                 pair = nil
+                printedRecipe = nil
                 await files.retire(folder)
                 folder = nil
                 direction = nil

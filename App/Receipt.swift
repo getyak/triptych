@@ -37,12 +37,12 @@ struct Receipt: View {
                         let time = edit.peaks[index] ?? moment.peak
                         ViewThatFits(in: .horizontal) {
                             HStack {
-                                source(index)
+                                source(index, slot: slot)
                                 Spacer()
                                 mark(time, moment: moment)
                             }
                             VStack(alignment: .leading) {
-                                source(index)
+                                source(index, slot: slot)
                                 mark(time, moment: moment)
                             }
                         }
@@ -70,8 +70,16 @@ struct Receipt: View {
         .preferredColorScheme(.light)
     }
 
-    private func source(_ index: Int) -> some View {
-        Text("原片 \(index + 1)").font(.callout)
+    private func source(_ index: Int, slot: Int) -> some View {
+        HStack(spacing: 12) {
+            if let preview = room.preview, room.live != nil, room.displayedPanels.indices.contains(slot) {
+                ReceiptFrame(image: preview, panel: room.displayedPanels[slot])
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text("第 \(slot + 1) 格").font(.callout.weight(.medium))
+                Text("原片 \(index + 1)").font(.caption).foregroundStyle(.secondary)
+            }
+        }
     }
 
     private func mark(_ time: Double, moment: Moment) -> some View {
@@ -82,6 +90,40 @@ struct Receipt: View {
                 Text(time < cover ? "比原封面早 \(delta) 秒" : "比原封面晚 \(delta) 秒").font(.caption)
             }
         }
+    }
+}
+
+private struct ReceiptFrame: View {
+    let image: CGImage
+    let panel: CGRect
+    @State private var frame: CGImage?
+    @Environment(\.scenePhase) private var phase
+
+    var body: some View {
+        ZStack {
+            if let frame {
+                Image(decorative: frame, scale: 1).resizable().scaledToFit()
+            }
+        }
+        .frame(width: 56, height: 56)
+        .task(id: phase == .active ? ObjectIdentifier(image) : nil) {
+            frame = nil
+            guard phase == .active else { return }
+            let crop = await Self.crop(image, to: panel)
+            if !Task.isCancelled { frame = crop }
+        }
+        .accessibilityHidden(true)
+    }
+
+    @concurrent private static func crop(_ image: CGImage, to panel: CGRect) async -> CGImage? {
+        let pixels = panel.applying(CGAffineTransform(
+            scaleX: CGFloat(image.width) / 1080, y: CGFloat(image.height) / 1920
+        ))
+        // Round inward so a fractional divider never includes a neighbour.
+        let rect = CGRect(x: ceil(pixels.minX), y: ceil(pixels.minY),
+                          width: floor(pixels.maxX) - ceil(pixels.minX),
+                          height: floor(pixels.maxY) - ceil(pixels.minY))
+        return image.cropping(to: rect)
     }
 }
 
@@ -104,6 +146,8 @@ struct FrameSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var time = 0.0
     @State private var preview: CGImage?
+    @State private var thumbnails: [CGImage] = []
+    @State private var shownTime: Double?
     @State private var unavailable = false
     @Environment(\.scenePhase) private var phase
 
@@ -125,29 +169,38 @@ struct FrameSheet: View {
                     ZStack {
                         if let preview {
                             Image(decorative: preview, scale: 1).resizable().scaledToFit()
+                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         } else if unavailable {
                             Text("无法预览这一帧").font(.callout)
                         } else { ProgressView() }
                     }
-                    .frame(maxWidth: .infinity).frame(height: 178)
-                    .background(.black, in: RoundedRectangle(cornerRadius: 10))
+                    .frame(maxWidth: .infinity).frame(height: 270)
+                    .task(id: phase == .active ? index : -1) {
+                        thumbnails = []
+                        guard phase == .active, range.upperBound > range.lowerBound,
+                              let url = room.movie(for: index) else { return }
+                        if let frames = try? await Loupe.strip(url, range: range), !Task.isCancelled {
+                            thumbnails = frames
+                        }
+                    }
                     .task(id: phase == .active ? time : -1) {
-                        guard phase == .active else { preview = nil; return }
+                        guard phase == .active else { preview = nil; shownTime = nil; return }
                         guard let url = room.movie(for: index), range.contains(time) else { return }
                         do {
                             try await Task.sleep(for: .milliseconds(36))
                             let image = try await Loupe.frame(url, time: time)
                             try Task.checkCancellation()
                             preview = image
+                            shownTime = time
                             unavailable = false
                         } catch {
-                            if !Task.isCancelled { preview = nil; unavailable = true }
+                            if !Task.isCancelled { preview = nil; shownTime = nil; unavailable = true }
                         }
                     }
                     if range.upperBound > range.lowerBound {
                         HStack {
                             step(-1, range: range)
-                            Slider(value: $time, in: range).accessibilityLabel("关键帧")
+                            FrameStrip(images: thumbnails, time: $time, range: range)
                             step(1, range: range)
                         }
                     }
@@ -156,8 +209,15 @@ struct FrameSheet: View {
                     HStack {
                         Button("还原建议") { time = moment.peak }.frame(minHeight: 44)
                         Spacer()
-                        Button("应用") { room.seek(time, slot: slot); dismiss() }
-                            .buttonStyle(.glassProminent).controlSize(.large)
+                        Button {
+                            if time != start { room.seek(time, slot: slot) }
+                            dismiss()
+                        } label: {
+                            Text("应用").fontWeight(.semibold).foregroundStyle(.black)
+                                .frame(minWidth: 54, minHeight: 30)
+                        }
+                        .buttonStyle(.glassProminent).controlSize(.large)
+                        .disabled(shownTime != time)
                     }
                 }.padding(22)
             }
@@ -177,7 +237,66 @@ struct FrameSheet: View {
     }
 }
 
+private struct FrameStrip: View {
+    let images: [CGImage]
+    @Binding var time: Double
+    let range: ClosedRange<Double>
+
+    var body: some View {
+        GeometryReader { box in
+            let span = range.upperBound - range.lowerBound
+            let width = max(1, box.size.width - 6)
+            let fraction = (time - range.lowerBound) / span
+            ZStack(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.15))
+                HStack(spacing: 1) {
+                    ForEach(images.indices, id: \.self) { i in
+                        Image(decorative: images[i], scale: 1).resizable().scaledToFit()
+                            .frame(width: max(1, (box.size.width + 1) / CGFloat(images.count) - 1))
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                Capsule().fill(Darkroom.amber)
+                    .frame(width: 6, height: 46)
+                    .shadow(color: .black, radius: 2)
+                    .offset(x: width * min(1, max(0, fraction)))
+            }
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
+                time = range.lowerBound + span * min(1, max(0, (drag.location.x - 3) / width))
+            })
+        }
+        .frame(height: 46)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("关键帧")
+        .accessibilityValue("\(time.formatted(.number.precision(.fractionLength(2)))) 秒")
+        .accessibilityAdjustableAction { action in
+            let delta = (action == .increment ? 1.0 : -1.0) / 30
+            time = min(range.upperBound, max(range.lowerBound, time + delta))
+        }
+    }
+}
+
 private enum Loupe {
+    @concurrent static func strip(_ url: URL, range: ClosedRange<Double>) async throws -> [CGImage] {
+        let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw PhotoIssue.invalid }
+        let base = max(.zero, try await track.load(.timeRange).start)
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 144, height: 144)
+        generator.requestedTimeToleranceBefore = CMTime(value: 1, timescale: 30)
+        generator.requestedTimeToleranceAfter = CMTime(value: 1, timescale: 30)
+        var frames = [CGImage]()
+        for i in 0..<9 {
+            try Task.checkCancellation()
+            let time = range.lowerBound + (range.upperBound - range.lowerBound) * Double(i) / 8
+            let frame = try await generator.image(at: base + CMTime(seconds: time, preferredTimescale: 60_000))
+            frames.append(frame.image)
+        }
+        return frames
+    }
+
     @concurrent static func frame(_ url: URL, time: Double) async throws -> CGImage {
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw PhotoIssue.invalid }

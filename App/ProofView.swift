@@ -44,7 +44,8 @@ struct ProofView: View {
     @State private var receipt = false
     @State private var sharing = false
     @State private var saveFromReceipt = false
-    @State private var touch = 0
+    @State private var touch = 1
+    @State private var needsHint = true
     @State private var drag: CGFloat = 0
     @State private var entered = false
     @State private var pressing = false
@@ -95,7 +96,12 @@ struct ProofView: View {
         .onAppear { withAnimation(reduceMotion ? nil : .timingCurve(0.20, 0.72, 0.25, 1, duration: 0.92)) { entered = true } }
         .onChange(of: room.live != nil) { _, available in if !available { room.focused = false } }
         .onChange(of: phase) { _, _ in room.focused = false }
-        .onChange(of: edit) { _, _ in touch += 1 }
+        .onChange(of: edit) { _, _ in touch += 1; needsHint = false }
+        .task(id: room.live != nil) {
+            guard needsHint, room.live != nil else { return }
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.24)) { needsHint = false }
+        }
         .task(id: idleKey) {
             guard idleKey > 0 else { return }
             do { try await Task.sleep(for: .milliseconds(9500)) } catch { return }
@@ -112,7 +118,7 @@ struct ProofView: View {
         }
         .sheet(isPresented: Binding(get: { room.adjusting != nil }, set: { if !$0 { room.adjusting = nil } })) {
             if let slot = room.adjusting {
-                FrameSheet(room: room, slot: slot).roomPrivacy().presentationDetents([.height(448), .large])
+                FrameSheet(room: room, slot: slot).roomPrivacy().presentationDetents([.height(546), .large])
             }
         }
     }
@@ -180,6 +186,7 @@ struct ProofView: View {
                             .position(x: scale * rect.midX, y: scale * rect.midY)
                             .accessibilityElement()
                             .accessibilityLabel("第 \(slot + 1) 格，原片 \(edit.indices[slot] + 1)")
+                            .accessibilityHint("有同组候选时换格，否则微调关键帧")
                             .accessibilityAddTraits(.isButton)
                             .accessibilityAction { room.replace(slot) }
                             .accessibilityAction(named: "微调关键帧") { room.adjusting = slot }
@@ -230,6 +237,13 @@ struct ProofView: View {
 
     private var footer: some View {
         VStack(spacing: 8) {
+            if needsHint && room.live != nil && !room.saved && !room.pending && !room.playing
+                && room.queued.isEmpty && !type.isAccessibilitySize {
+                Text("横滑换母版   ·   轻点画格   ·   长按播放")
+                    .font(.footnote.weight(.medium))
+                    .shadow(color: .black, radius: 3)
+                    .allowsHitTesting(false)
+            }
             if room.saved {
                 Label("已存到照片", systemImage: "checkmark.circle.fill").font(.subheadline)
                     .foregroundStyle(Darkroom.paper)
@@ -289,7 +303,10 @@ struct ProofView: View {
                 ForEach(edit.indices.indices, id: \.self) { i in
                     Button("第 \(i + 1) 格") { room.playing = false; room.adjusting = i }
                 }
-            } label: { Image(systemName: "timeline.selection").target() }
+            } label: {
+                Label("调帧", systemImage: "timeline.selection")
+                    .font(.subheadline.weight(.medium)).labelStyle(.titleAndIcon).target()
+            }
             .accessibilityLabel("微调关键帧")
             .disabled(panels != room.displayedPanels)
             if !voiceOver && !switchControl && !type.isAccessibilitySize {

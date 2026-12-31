@@ -5,8 +5,10 @@ import MediaEngine
 @Test func changesAreLocalAndReversible() throws {
     var session = try PrintSession(order: [.triptych: [0,1,2], .hero: [1,0,2], .best: [1], .contact: [0,1,2,3]], count: 4)
     let original = session.current
-    #expect(!session.replace(slot: 0, alternatives: [1, 2, 0, 8]))
-    #expect(session.replace(slot: 0, alternatives: [1, 3]))
+    let invalid = session.replace(slot: 0, alternatives: [1, 2, 0, 8])
+    #expect(!invalid)
+    let changed = session.replace(slot: 0, alternatives: [1, 3])
+    #expect(changed)
     #expect(session.current.indices == [3,1,2])
     session.setMood(.night)
     session.setPeak(1.47, slot: 1, duration: 3)
@@ -16,7 +18,8 @@ import MediaEngine
     session.select(.hero)
     #expect(session.current.mood == .automatic && !session.canUndo)
     session.select(.contact)
-    #expect(session.replace(slot: 0, alternatives: [2]))
+    let swapped = session.replace(slot: 0, alternatives: [2])
+    #expect(swapped)
     #expect(session.current.indices == [2,1,0,3])
     session.undo()
     #expect(session.current.indices == [0,1,2,3])

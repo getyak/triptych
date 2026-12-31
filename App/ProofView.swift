@@ -1,0 +1,435 @@
+import DesignSystem
+import FilmRenderer
+import MediaEngine
+import PhotosUI
+import SwiftUI
+
+extension PrintLayout {
+    var title: String {
+        switch self {
+        case .triptych: "电影三联"
+        case .hero: "主次画报"
+        case .best: "单张救片"
+        case .contact: "接触印相"
+        }
+    }
+    func neighbor(_ step: Int) -> PrintLayout {
+        let all = Self.allCases
+        let current = all.firstIndex(of: self) ?? 0
+        return all[(current + step + all.count) % all.count]
+    }
+}
+
+extension Mood {
+    var title: String {
+        switch self {
+        case .automatic: "自动"
+        case .clear: "清透日系"
+        case .analog: "复古胶片"
+        case .night: "暗夜映画"
+        case .monochrome: "黑白纪实"
+        }
+    }
+}
+
+struct ProofView: View {
+    @Bindable var room: Room
+    let edit: PrintEdit
+    @Binding var ending: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
+    @Environment(\.dynamicTypeSize) private var type
+    @Environment(\.scenePhase) private var phase
+    @State private var receipt = false
+    @State private var sharing = false
+    @State private var touch = 0
+    @State private var drag: CGFloat = 0
+    @State private var entered = false
+    @State private var pressing = false
+    @State private var touching = false
+
+    private var interactive: Bool { !room.saving && !room.closing && !room.pending }
+    private var controls: Bool { !room.focused || voiceOver || switchControl || type.isAccessibilitySize }
+    private var canHide: Bool {
+        interactive && !voiceOver && !switchControl && !type.isAccessibilitySize && !receipt && !ending
+            && !room.playing && room.adjusting == nil && !touching && room.failure == nil
+            && room.live != nil && room.draft?.session.canUndo != true && phase == .active
+    }
+    private var idleKey: Int { canHide && controls ? touch : 0 }
+
+    var body: some View {
+        Group {
+            if type.isAccessibilitySize {
+                ScrollView {
+                    VStack(spacing: 12) {
+                        toolbar
+                        artwork.aspectRatio(9 / 16, contentMode: .fit)
+                        footer
+                    }
+                }
+            } else {
+                ZStack {
+                    artwork.ignoresSafeArea()
+                    if controls {
+                        VStack {
+                            toolbar
+                            Spacer()
+                            footer
+                        }
+                        .background {
+                            LinearGradient(stops: [
+                                .init(color: .black.opacity(0.6), location: 0),
+                                .init(color: .clear, location: 0.18),
+                                .init(color: .clear, location: 0.67),
+                                .init(color: .black.opacity(0.85), location: 1)
+                            ], startPoint: .top, endPoint: .bottom)
+                            .ignoresSafeArea().allowsHitTesting(false)
+                        }.transition(.opacity)
+                    }
+                }
+            }
+        }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: controls)
+        .onAppear { withAnimation(reduceMotion ? nil : .timingCurve(0.20, 0.72, 0.25, 1, duration: 0.92)) { entered = true } }
+        .onChange(of: room.live != nil) { _, available in if !available { room.focused = false } }
+        .onChange(of: phase) { _, _ in room.focused = false }
+        .onChange(of: edit) { _, _ in touch += 1 }
+        .task(id: idleKey) {
+            guard idleKey > 0 else { return }
+            do { try await Task.sleep(for: .milliseconds(9500)) } catch { return }
+            if canHide { room.focused = true }
+        }
+        .sheet(isPresented: $sharing) {
+            if let photo = room.live { SharePrint(photo: photo) }
+        }
+        .sheet(isPresented: $receipt) {
+            Receipt(room: room, edit: edit).presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: Binding(get: { room.adjusting != nil }, set: { if !$0 { room.adjusting = nil } })) {
+            if let slot = room.adjusting {
+                FrameSheet(room: room, slot: slot).presentationDetents([.height(448), .large])
+            }
+        }
+    }
+
+    private var toolbar: some View {
+        GlassEffectContainer(spacing: 6) {
+            HStack(spacing: 10) {
+                Button { ending = true } label: { Image(systemName: "xmark").target() }
+                    .accessibilityLabel("结束这组").filmGlass()
+                    .disabled(room.saving || room.closing)
+                if room.live != nil {
+                    Button {
+                        touch += 1
+                        room.playing.toggle()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: room.playing ? "stop.fill" : "livephoto")
+                            Text("LIVE").font(.caption.bold().monospaced())
+                            if !room.hasSound { Image(systemName: "speaker.slash.fill").font(.caption2) }
+                        }.frame(minHeight: 44).padding(.horizontal, 12)
+                    }.filmGlass()
+                    .accessibilityLabel(room.playing ? "停止播放" : room.hasSound ? "播放有声实况" : "播放无声实况")
+                } else {
+                    HStack(spacing: 6) {
+                        if room.busy { ProgressView().controlSize(.small).tint(.white) }
+                        Text(room.busy ? "\(room.progress)%" : "预览").font(.caption.monospacedDigit())
+                    }.padding(.horizontal, 10).frame(minHeight: 44)
+                }
+                Spacer(minLength: 0)
+                if room.soundSlot != nil {
+                    Button { room.change { $0.toggleMute() } } label: {
+                        Image(systemName: room.hasSound ? "speaker.wave.2.fill" : "speaker.slash.fill").target()
+                    }.filmGlass().accessibilityLabel(room.hasSound ? "关闭原声" : "保留原声").disabled(!interactive)
+                }
+                Button { room.playing = false; receipt = true } label: {
+                    Image(systemName: "receipt").target()
+                }.filmGlass().accessibilityLabel("救片小票")
+            }
+        }
+        .font(.body.weight(.medium)).buttonStyle(.plain).padding(.horizontal, 16).padding(.top, 4)
+    }
+
+    private var artwork: some View {
+        GeometryReader { proxy in
+            let scale = min(proxy.size.width / 1080, proxy.size.height / 1920)
+            let width = 1080 * scale, height = 1920 * scale
+            ZStack {
+                if let preview = room.preview {
+                    Image(decorative: preview, scale: 1).resizable()
+                        .accessibilityHidden(true)
+                }
+                if let live = room.live {
+                    LiveSurface(photo: live, muted: !room.hasSound, playing: $room.playing)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
+                if controls && interactive {
+                    ForEach(Array(PrintGeometry.frames(edit.layout, count: edit.indices.count).enumerated()), id: \.offset) { slot, rect in
+                        Color.clear.contentShape(Rectangle())
+                            .frame(width: scale * rect.width, height: scale * rect.height)
+                            .position(x: scale * rect.midX, y: scale * rect.midY)
+                            .accessibilityElement()
+                            .accessibilityLabel("第 \(slot + 1) 格，原片 \(edit.indices[slot] + 1)")
+                            .accessibilityAddTraits(.isButton)
+                            .accessibilityAction { room.replace(slot) }
+                            .accessibilityAction(named: "微调关键帧") { room.adjusting = slot }
+                    }
+                }
+            }
+            .frame(width: width, height: height)
+            .clipped()
+            .contentShape(Rectangle())
+            .gesture(gesture(width: width, scale: scale))
+            .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in touching = true }
+                .onEnded { _ in touching = false; touch += 1; if pressing { room.playing = false; pressing = false } })
+            .offset(x: reduceMotion ? 0 : drag, y: entered || reduceMotion ? 0 : -26)
+            .opacity(entered ? 1 : 0.25)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func gesture(width: CGFloat, scale: CGFloat) -> some Gesture {
+        let hold = LongPressGesture(minimumDuration: 0.28, maximumDistance: 12)
+            .onEnded { _ in
+                if controls && room.live != nil { pressing = true; room.playing = true }
+                else { room.focused = false }
+            }
+        let swipe = DragGesture(minimumDistance: 12)
+            .onChanged { value in
+                if controls && interactive && abs(value.translation.width) > abs(value.translation.height) {
+                    drag = 0.35 * value.translation.width
+                }
+            }
+            .onEnded { value in
+                withAnimation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.88)) { drag = 0 }
+                guard controls else { room.focused = false; return }
+                guard interactive, abs(value.translation.width) > abs(value.translation.height),
+                      abs(value.translation.width) > width * 0.18 || abs(value.velocity.width) > 480 else { return }
+                room.change { $0.select(edit.layout.neighbor(value.translation.width < 0 ? 1 : -1)) }
+            }
+        let tap = SpatialTapGesture().onEnded { value in
+            guard controls else { room.focused = false; return }
+            guard interactive, scale > 0 else { return }
+            let point = CGPoint(x: value.location.x / scale, y: value.location.y / scale)
+            if let slot = PrintGeometry.frames(edit.layout, count: edit.indices.count).firstIndex(where: { $0.contains(point) }) {
+                room.replace(slot)
+            }
+        }
+        return hold.exclusively(before: swipe.exclusively(before: tap))
+    }
+
+    private var footer: some View {
+        VStack(spacing: 8) {
+            if room.saved {
+                Label("已存到照片", systemImage: "checkmark.circle.fill").font(.subheadline)
+                    .foregroundStyle(Darkroom.paper)
+                    .onAppear { AccessibilityNotification.Announcement("已存到照片").post() }
+            }
+            if room.pending {
+                Text("上次保存时中断。请先在「照片」中确认结果。")
+                Button("已经存好") { room.resolveSave(alreadySaved: true) }.buttonStyle(.glass)
+                Button("没有存入，回到编辑") { room.resolveSave(alreadySaved: false) }.buttonStyle(.glass)
+            } else if let message = room.failure {
+                Text(message).font(.callout).multilineTextAlignment(.center)
+                Button("重试") { room.resume() }.buttonStyle(.glass)
+            }
+            HStack {
+                if type.isAccessibilitySize {
+                    Menu(edit.layout.title) { layoutChoices }
+                } else {
+                    Text(edit.layout.title).font(.headline)
+                }
+                Spacer(minLength: 4)
+                if room.draft?.session.canUndo == true {
+                    Button { room.change { $0.undo() } } label: { Image(systemName: "arrow.uturn.backward").target() }
+                        .accessibilityLabel("撤销")
+                }
+                Menu {
+                    ForEach(edit.indices.indices, id: \.self) { i in
+                        Button("第 \(i + 1) 格") { room.playing = false; room.adjusting = i }
+                    }
+                } label: { Image(systemName: "timeline.selection").target() }
+                .accessibilityLabel("微调关键帧")
+                if !voiceOver && !switchControl && !type.isAccessibilitySize {
+                    Button { room.focused = true } label: { Image(systemName: "viewfinder").target() }
+                        .accessibilityLabel("专注看图")
+                }
+            }.buttonStyle(.plain).disabled(!interactive)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    if !type.isAccessibilitySize { layouts }
+                    rail.frame(minWidth: 96)
+                    save
+                }.fixedSize(horizontal: type.isAccessibilitySize, vertical: false)
+                VStack(spacing: 8) {
+                    rail
+                    HStack { if !type.isAccessibilitySize { layouts }; Spacer(); save }
+                }
+            }
+        }
+        .padding(.horizontal, 16).padding(.bottom, 10)
+    }
+
+    private var layoutChoices: some View {
+        ForEach(PrintLayout.allCases, id: \.self) { layout in
+            Button(layout.title) { room.change { $0.select(layout) } }
+        }
+    }
+
+    private var layouts: some View {
+        HStack(spacing: 0) {
+            ForEach(PrintLayout.allCases, id: \.self) { layout in
+                let chosen = layout == edit.layout
+                Button { room.change { $0.select(layout) } } label: {
+                    LayoutMark(layout: layout).frame(width: 17, height: 24)
+                        .foregroundStyle(chosen ? Darkroom.canvas : Darkroom.paper)
+                        .frame(width: 40, height: 40)
+                        .background(chosen ? Darkroom.paper : .clear, in: Circle())
+                        .target()
+                }.accessibilityLabel(layout.title).accessibilityAddTraits(chosen ? .isSelected : [])
+            }
+        }.padding(3).buttonStyle(.plain).filmGlass().disabled(!interactive)
+    }
+
+    private var rail: some View {
+        MoodRail(mood: edit.mood) { value in room.change { $0.setMood(value) } }
+            .disabled(!interactive)
+    }
+
+    private var save: some View {
+        Button {
+            if room.saved { room.playing = false; sharing = true }
+            else { room.save() }
+        } label: {
+            if room.saving {
+                ProgressView().tint(.black).target()
+            } else {
+                Image(systemName: room.saved ? "square.and.arrow.up" : "square.and.arrow.down")
+                    .font(.headline).target()
+            }
+        }
+        .buttonStyle(.glassProminent).buttonBorderShape(.circle)
+        .tint(room.saved ? Darkroom.paper : Darkroom.amber)
+        .foregroundStyle(.black)
+        .disabled(room.saving || room.live == nil || !interactive)
+        .accessibilityLabel(room.saved ? "已存到照片，分享作品" : "保存实况到照片")
+        .accessibilityIdentifier("proof.save")
+    }
+}
+
+private struct LayoutMark: Shape {
+    let layout: PrintLayout
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let frames = PrintGeometry.frames(layout, count: layout == .contact ? 6 : layout.slots.lowerBound)
+        for frame in frames {
+            let box = frame.applying(CGAffineTransform(scaleX: rect.width / 1080, y: rect.height / 1920))
+            path.addRoundedRect(in: box.insetBy(dx: 0.8, dy: 0.8), cornerSize: CGSize(width: 1, height: 1))
+        }
+        return path
+    }
+}
+
+private struct MoodRail: View {
+    let mood: Mood
+    let select: (Mood) -> Void
+    private var index: Int { Mood.allCases.firstIndex(of: mood) ?? 0 }
+
+    var body: some View {
+        VStack(spacing: 2) {
+            Text(mood.title).font(.caption.weight(.medium)).lineLimit(1)
+            GeometryReader { box in
+                ZStack {
+                    ForEach(0..<17) { i in
+                        Capsule().fill(i % 4 == 0 ? Darkroom.paper : Darkroom.paper.opacity(0.35))
+                            .frame(width: 1.2, height: i % 4 == 0 ? 11 : 5)
+                            .position(x: box.size.width * CGFloat(i) / 16, y: 9)
+                    }
+                    Capsule().fill(Darkroom.amber).frame(width: 5, height: 17)
+                        .position(x: box.size.width * CGFloat(index) / 4, y: 9)
+                }
+            }.frame(height: 18)
+        }
+        .padding(.horizontal, 16).frame(minHeight: 50).contentShape(Capsule()).filmGlass()
+        .overlay {
+            GeometryReader { box in
+                Color.clear.contentShape(Capsule()).gesture(DragGesture(minimumDistance: 0).onChanged { value in
+                    let ratio = (value.location.x - 16) / max(1, box.size.width - 32)
+                    let next = Int((4 * min(1, max(0, ratio))).rounded())
+                    if next != index { select(Mood.allCases[next]) }
+                })
+            }
+        }
+        .accessibilityElement(children: .ignore).accessibilityLabel("氛围")
+        .accessibilityValue(mood.title)
+        .accessibilityAdjustableAction { direction in
+            let step = direction == .increment ? 1 : -1
+            select(Mood.allCases[min(4, max(0, index + step))])
+        }
+    }
+}
+
+private struct LiveSurface: UIViewRepresentable {
+    let photo: PHLivePhoto
+    let muted: Bool
+    @Binding var playing: Bool
+
+    func makeUIView(context: Context) -> PHLivePhotoView {
+        let view = PHLivePhotoView()
+        view.contentMode = .scaleAspectFit
+        view.delegate = context.coordinator
+        return view
+    }
+
+    func updateUIView(_ view: PHLivePhotoView, context: Context) {
+        if view.livePhoto !== photo { view.livePhoto = photo }
+        view.isMuted = muted
+        guard playing != context.coordinator.requested else { return }
+        context.coordinator.requested = playing
+        if playing { view.startPlayback(with: .full) } else { view.stopPlayback() }
+    }
+
+    static func dismantleUIView(_ view: PHLivePhotoView, coordinator: Coordinator) {
+        view.delegate = nil
+        view.stopPlayback()
+        view.livePhoto = nil
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(playing: $playing) }
+
+    @MainActor final class Coordinator: NSObject, PHLivePhotoViewDelegate {
+        var requested = false
+        private let playing: Binding<Bool>
+        init(playing: Binding<Bool>) { self.playing = playing }
+
+        func livePhotoView(_ livePhotoView: PHLivePhotoView, didEndPlaybackWith playbackStyle: PHLivePhotoViewPlaybackStyle) {
+            if requested { requested = false; playing.wrappedValue = false }
+        }
+    }
+}
+
+private extension View {
+    func target() -> some View { frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }
+    func filmGlass() -> some View { modifier(FilmGlass()) }
+}
+
+private struct FilmGlass: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.colorSchemeContrast) private var contrast
+    func body(content: Content) -> some View {
+        Group {
+            if opaque { content.background(Darkroom.canvas, in: Capsule()) }
+            else { content.glassEffect(.regular, in: .capsule) }
+        }
+        .overlay { if contrast == .increased { Capsule().stroke(.white, lineWidth: 1) } }
+    }
+}
+
+private struct SharePrint: UIViewControllerRepresentable {
+    let photo: PHLivePhoto
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [photo], applicationActivities: nil)
+    }
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}

@@ -1,0 +1,340 @@
+import AgentHarness
+import FilmRenderer
+import Foundation
+import LiveActivityKit
+import MediaEngine
+import Observation
+import Photos
+import UIKit
+
+@MainActor @Observable
+final class Room {
+    private let inbox = ImportStore()
+    private let library = PhotoLibrary()
+    private let files = ProofFiles()
+    private let light = DevelopmentLight()
+    private let director = LocalDirector()
+    private let renderer = DarkroomRenderer()
+    let dial = Dial()
+    private var roll: ImportedRoll?
+    private var started = false
+    private var foreground = false
+    private var revision = UUID()
+    private var work: Task<Void, Never>?
+    private var folder: URL?
+    private var pair: LivePair?
+    private(set) var direction: Direction?
+    private(set) var draft: Draft?
+    private(set) var preview: CGImage?
+    private(set) var live: PHLivePhoto?
+    private(set) var progress = 0
+    private(set) var busy = false
+    private(set) var saving = false
+    private(set) var closing = false
+    private(set) var failure: String?
+    var offerSettings = false
+    var picker = false
+    var alert: String?
+    var playing = false
+    var focused = false
+    var adjusting: Int?
+    var count: Int { roll?.pairs.count ?? 0 }
+    var edit: PrintEdit? { draft?.session.current }
+    var saved: Bool {
+        guard let edit else { return false }
+        return draft?.saved[edit.layout] == edit
+    }
+    var soundSlot: Int? {
+        guard let edit, let direction else { return nil }
+        let lead = edit.layout == .triptych ? 1 : 0
+        return direction.shots[edit.indices[lead]].hasAudio ? lead : nil
+    }
+    var hasSound: Bool { soundSlot != nil && edit?.muted == false }
+    var pending: Bool { draft?.pending != nil }
+
+    func active() {
+        foreground = true
+        dial.prepare()
+        guard !closing, !saving, !picker, !busy else { return }
+        if roll == nil { load() }
+        else if live == nil && failure == nil { resume() }
+    }
+
+    func background() {
+        foreground = false
+        playing = false
+        dial.stop()
+        Task { await renderer.clearPreview() }
+        guard !closing, !saving, busy else { return }
+        revision = UUID()
+        work?.cancel()
+        busy = false
+        light.end(.paused)
+    }
+
+    func picked(_ result: Result<Void, Error>?) {
+        picker = false
+        switch result {
+        case .success: load()
+        case .failure(let error): notify(error)
+        case nil: break
+        }
+    }
+
+    private func notify(_ error: Error) {
+        offerSettings = false
+        switch error {
+        case PhotoIssue.denied:
+            offerSettings = true
+            alert = saving ? "作品还在。请在系统设置中允许 Triptych 添加照片。" : "可以从相册手选实况，或在设置中允许读取今天的照片。"
+        case PhotoIssue.insufficient(let n):
+            alert = "今天可见的实况有 \(n) 张。可以从相册再选几张，凑足 3 张。"
+        case PhotoIssue.saving: alert = "照片没有存入，作品还在。请检查剩余空间后再试。"
+        case let intake as IntakeError: alert = intake.localizedDescription
+        default: alert = "暂时读不到完整实况。请先在「照片」下载原片，再从相册选择。"
+        }
+    }
+
+    func resume() {
+        guard !saving, !closing, !busy else { return }
+        if draft != nil { develop() } else { load() }
+    }
+
+    private func load(today: Bool = false) {
+        guard !busy, !saving, !closing, draft == nil else { return }
+        let id = UUID()
+        revision = id
+        busy = true
+        progress = 0
+        failure = nil
+        let prior = work
+        work = Task {
+            await prior?.value
+            guard id == revision else { return }
+            do {
+                if !started {
+                    await light.reconcile()
+                    try await files.begin()
+                    started = true
+                }
+                try Task.checkCancellation()
+                if today { try await library.today(into: inbox) }
+                try Task.checkCancellation()
+                if roll == nil {
+                    let next = try await inbox.claim()
+                    guard id == revision else {
+                        if let next { try? await inbox.release(next, discard: false) }
+                        return
+                    }
+                    roll = next
+                }
+                guard let roll else { busy = false; return }
+                if foreground { light.start() }
+                light.advance(.selecting, 10)
+                let result = try await director.develop(roll.pairs) { [weak self] fraction in
+                    Task { @MainActor in self?.update(id, .selecting, 10 + Int(fraction * 40)) }
+                }
+                try Task.checkCancellation()
+                let initial = try PrintSession(order: Dictionary(uniqueKeysWithValues:
+                    PrintLayout.allCases.map { ($0, result.indices(for: $0)) }), count: result.shots.count)
+                let stored = try await files.restore(roll.id, durations: result.shots.map(\.duration))
+                guard id == revision else { return }
+                draft = stored ?? Draft(session: initial)
+                direction = result
+                develop(first: true)
+            } catch {
+                guard id == revision else { return }
+                busy = false
+                light.end(.failed)
+                if roll == nil { notify(error) }
+                else {
+                    switch error {
+                    case DirectionFailure.coolingDown: failure = "手机温度偏高，稍后可以继续选片。"
+                    case DirectionFailure.timedOut: failure = "选片时间过长，请稍后再试。"
+                    default: failure = "这组实况暂时无法显影。请确认每张都包含至少 1.8 秒可播放的动态画面。"
+                    }
+                }
+            }
+        }
+    }
+
+    func today() { load(today: true) }
+
+    private func update(_ id: UUID, _ phase: Development.Phase, _ value: Int) {
+        guard id == revision, busy, value >= progress else { return }
+        progress = min(99, value)
+        light.advance(phase, progress)
+    }
+
+    func change(_ body: (inout PrintSession) -> Void) {
+        guard !saving, !closing, !pending, let previous = edit else { return }
+        guard var updated = draft else { return }
+        body(&updated.session)
+        draft = updated
+        guard edit != previous else { return }
+        if edit?.layout != previous.layout { dial.fire(.latch) }
+        else if edit?.mood != previous.mood { dial.fire(.detent) }
+        else { dial.fire(.shutter) }
+        develop()
+    }
+
+    func replace(_ slot: Int) {
+        guard let edit, let direction, edit.indices.indices.contains(slot) else { return }
+        let choices = direction.alternatives(for: edit.indices[slot])
+        var changed = false
+        change { changed = $0.replace(slot: slot, alternatives: choices) }
+        if !changed { adjusting = slot }
+    }
+
+    func movie(for index: Int) -> URL? {
+        guard let roll, roll.pairs.indices.contains(index) else { return nil }
+        return roll.pairs[index].movie
+    }
+
+    func seek(_ seconds: Double, slot: Int) {
+        guard let edit, let direction, edit.indices.indices.contains(slot) else { return }
+        let duration = direction.shots[edit.indices[slot]].duration
+        change { $0.setPeak(seconds, slot: slot, duration: duration) }
+    }
+
+    private func develop(first: Bool = false) {
+        guard let direction, let draft, let roll else { return }
+        let edit = draft.session.current
+        let audio = hasSound ? soundSlot : nil
+        let exposures = edit.indices.map { index in
+            let shot = direction.shots[index]
+            return Exposure(pair: roll.pairs[index], peak: edit.peaks[index] ?? shot.peak,
+                            protectedArea: shot.protectedArea)
+        }
+        let id = UUID()
+        revision = id
+        let prior = work
+        if !first { prior?.cancel() }
+        let old = folder
+        folder = nil
+        playing = false
+        live = nil
+        pair = nil
+        progress = first ? 50 : 0
+        busy = true
+        failure = nil
+        work = Task {
+            await prior?.value
+            await files.retire(old)
+            var building: URL?
+            do {
+                // Serialize checkpoints as well as renders. An interrupted edit still survives suspension.
+                try await files.record(draft, id: roll.id)
+                try Task.checkCancellation()
+                if !first { try await Task.sleep(for: .milliseconds(65)) }
+                update(id, .aligning, 52)
+                let image = try await renderer.preview(layout: edit.layout, exposures: exposures, mood: edit.mood)
+                try Task.checkCancellation()
+                guard revision == id else { return }
+                preview = image
+                update(id, .printing, 70)
+                if !first { try await Task.sleep(for: .milliseconds(360)) }
+                let directory = try await files.folder()
+                building = directory
+                try Task.checkCancellation()
+                let result = try await renderer.render(layout: edit.layout, exposures: exposures,
+                                                       mood: edit.mood, audioIndex: audio,
+                                                       directory: directory) { [weak self] fraction in
+                    Task { @MainActor in self?.update(id, .printing, 70 + Int(28 * fraction)) }
+                }
+                let photo = try await library.preflight(result)
+                try Task.checkCancellation()
+                guard id == revision else { throw CancellationError() }
+                folder = directory
+                pair = result
+                live = photo
+                progress = 100
+                busy = false
+                light.end(.ready)
+                if first { dial.fire(.eject) }
+            } catch {
+                await files.retire(building)
+                guard revision == id else { return }
+                busy = false
+                light.end(.failed)
+                switch error {
+                case FilmError.coolingDown: failure = "手机温度偏高，请稍后继续显影。"
+                case FilmError.unsupportedTiming: failure = "动态时间不足，请撤销或换一个时刻。"
+                case FilmError.missingAudio: failure = "无法保留原声。可切换静音后重试。"
+                case FilmError.invalidPair, PhotoIssue.invalid, PhotoIssue.loading: failure = "未通过实况配对检查。原片还在，请重试。"
+                default: failure = "显影未完成。请解锁并检查可用空间，再试一次。"
+                }
+            }
+        }
+    }
+
+    func save() {
+        guard !saving, !saved, !pending, !busy, !closing, live != nil,
+              let pair, let roll, let edit, var copy = draft else { return }
+        playing = false
+        saving = true
+        Task {
+            defer { saving = false }
+            copy.pending = edit
+            do {
+                try await files.record(copy, id: roll.id)
+                try await library.save(pair)
+                copy.saved[edit.layout] = edit
+                dial.fire(.saved)
+            } catch { notify(error) }
+            copy.pending = nil
+            draft = copy
+            do { try await files.record(copy, id: roll.id) }
+            catch { alert = "未能记录保存状态。请先在「照片」确认是否已有成片。" }
+        }
+    }
+
+    func resolveSave(alreadySaved: Bool) {
+        guard let roll, var copy = draft, let edit = copy.pending, !saving, !closing else { return }
+        copy.pending = nil
+        if alreadySaved { copy.saved[edit.layout] = edit }
+        saving = true
+        Task {
+            defer { saving = false }
+            do {
+                try await files.record(copy, id: roll.id)
+                draft = copy
+            } catch { alert = "暂时无法更新记录，请稍后重试。" }
+        }
+    }
+
+    func finish() {
+        guard !saving, !closing, let roll else { return }
+        closing = true
+        revision = UUID()
+        playing = false
+        light.end(.paused)
+        work?.cancel()
+        Task {
+            await work?.value
+            do {
+                try await inbox.release(roll, discard: true)
+                await renderer.clearPreview()
+                await files.forget(roll.id)
+                live = nil
+                preview = nil
+                pair = nil
+                await files.retire(folder)
+                folder = nil
+                direction = nil
+                draft = nil
+                self.roll = nil
+                focused = false
+                adjusting = nil
+                failure = nil
+                busy = false
+                closing = false
+                if foreground { load() }
+            } catch {
+                busy = false
+                closing = false
+                failure = "未能清除本地草稿，请解锁并重试。"
+            }
+        }
+    }
+}

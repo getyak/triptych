@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="zh-Hans">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>拍完以后 · Triptych 自动出片分镜</title>
+<style>
+*{box-sizing:border-box}
+:root{--paper:#f7f4ed;--sub:#b5b4b0;--amber:#ffc47b;--line:#363637}
+body{margin:0;background:#0b0b0c;color:var(--paper);font:16px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}
+main{max-width:1030px;margin:auto;padding:0 40px}
+header,.row,footer,.rail{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header,footer{padding:18px 0;color:var(--sub);font-size:13px}
+header{border-bottom:1px solid var(--line)}
+footer{border-top:1px solid var(--line);flex-wrap:wrap}
+.brand{font:italic 27px "New York",Georgia,serif;color:var(--paper)}
+.brand:before{content:"";display:inline-block;width:14px;height:3px;background:var(--amber);box-shadow:0 -5px var(--amber),0 5px var(--amber);margin:0 10px 7px 0}
+article{display:grid;grid-template-columns:minmax(0,1fr) minmax(306px,1fr);gap:7%;align-items:center;padding:36px 0}
+small,.stamp,.num{font:12px/1.4 ui-monospace,monospace;letter-spacing:.08em;color:var(--amber)}
+h1{text-wrap:balance;font-size:clamp(30px,4vw,42px);font-weight:550;letter-spacing:-.04em;line-height:1.3;margin:14px 0 10px}
+p{color:var(--sub);margin:0}
+#description{min-height:5.2em;max-width:26em}
+button,select{color:inherit;background:none;border:0;font:inherit;cursor:pointer;min-height:44px;padding:0}
+:focus-visible{outline:3px solid var(--amber);outline-offset:2px}
+nav{margin-top:24px;border-top:1px solid var(--line)}
+nav button{display:flex;width:100%;gap:1.1em;padding:11px 0;align-items:center;border-bottom:1px solid var(--line);color:var(--sub)}
+.num{color:inherit}
+nav button[aria-current],nav button:hover{color:var(--amber)}
+nav button[aria-current]:after{content:"●";font-size:.7em;margin-left:auto}
+.rail{display:none}
+.phone{isolation:isolate;position:relative;overflow:hidden;justify-self:center;display:flex;flex-direction:column;
+ width:min(100%,clamp(312px,41vh,382px));border-radius:42px;min-height:585px;aspect-ratio:9/18;
+ border:1px solid #49494a;box-shadow:0 0 0 5px #19191a,0 20px 60px #000;background:#0b0b0c}
+.screen{flex:1;display:flex;flex-direction:column;padding:24px 16px 20px;gap:12px}
+[hidden]{display:none!important}
+.screen:after{content:"";width:30%;height:4px;border-radius:3px;background:var(--paper);align-self:center}
+h2{font-size:21px;line-height:1.25;margin:0;font-weight:550}
+.screen p{font-size:14px}
+.screen button,.sheet{border-radius:26px;padding:10px 14px}
+.screen button{background:#272728;font-size:15px;font-weight:550}
+.screen .white{background:var(--paper);color:#0b0b0c}
+.screen .options{padding:0;min-width:44px;background:none;letter-spacing:2px}
+#home .row .stamp{margin-left:auto}
+.screen .plain{color:var(--sub);background:transparent;text-decoration:underline;text-underline-offset:4px}
+.print{display:grid;grid-template-rows:repeat(3,1fr);gap:2px;flex:1;min-height:160px;overflow:hidden;border-radius:14px}
+.print>*{position:relative;overflow:hidden;container-type:size}
+.print>*:before{content:"";position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:max(102cqw,230cqh);aspect-ratio:2.25;background-image:url("../../App/Coast.jpg");background-size:200% 300%;background-position:left top}
+.print>*:nth-child(2):before{background-position:left center}
+.print>*:last-child:before{background-position:left bottom}
+.print.alt>*:nth-child(2):before{background-position:right center}
+.sheet{display:grid;gap:10px;padding:16px;background:#19191a}
+dialog{width:min(306px,90vw);border:none;padding:0;border-radius:26px}
+dialog::backdrop{background:#000b}
+#homeActions{margin-top:auto}
+#homeActions button{flex:1;padding:0 4px;font-size:14px}
+.lock{background:radial-gradient(ellipse at 15% 0%,#5e6c7c,#21232b 53%,#100f13);text-align:center}
+.time{letter-spacing:-.07em;font:550 65px/1.1 -apple-system,BlinkMacSystemFont,sans-serif}
+.lock .notice{text-align:left;background:#2e3038;margin-top:auto;margin-bottom:36px;border-radius:22px;padding:16px}
+.notice span{display:block;font-weight:400;font-size:14px;color:#dedee0}
+.lock .progress{border-radius:32px;display:grid;gap:12px;padding:18px 21px;margin-bottom:24px;background:#050506}
+progress{accent-color:var(--amber);width:100%;height:6px}
+.full{position:relative;isolation:isolate;justify-content:space-between}
+.full .print{position:absolute;inset:0;z-index:-2;border-radius:0}
+.full:before{content:"";position:absolute;inset:0;background:linear-gradient(#000a,transparent 18%,transparent 74%,#000c);z-index:-1}
+.full .row:last-child{margin-top:auto}
+.full button{flex:1}
+.full .stamp{background:#090909cf;border-radius:18px;padding:6px 10px}
+#saved{position:absolute;top:43%;background:#111e;align-self:center;padding:12px;border-radius:14px}
+#choose input{width:20px;height:20px;accent-color:var(--amber)}
+#choose label{display:flex;align-items:center;gap:12px;min-height:44px}
+@media(max-width:740px){
+ main{padding:0 14px;max-width:490px}
+ header,footer{font-size:12px;padding:11px 0}
+ .brand{font-size:21px}
+ article{display:flex;flex-direction:column;padding:0 0 24px;gap:22px}
+ nav{display:none}
+ .rail{display:flex}
+ select{font-size:16px}
+ .phone{align-self:center;order:-1;min-height:565px;width:min(100%,338px)}
+ h1{font-size:30px;margin-top:6px}
+ #description{min-height:0}
+}
+</style>
+<main>
+<header><span class="brand">Triptych</span><span>自动出片　/　离线分镜</span></header>
+<div class="rail"><label for="scene">切换场景</label><select id="scene"></select></div>
+<article>
+<div>
+ <div aria-live="polite" aria-atomic="true">
+  <small id="index"></small><h1 id="title"></h1><p id="description"></p>
+ </div>
+ <nav aria-label="切换场景"></nav>
+</div>
+<div class="phone" aria-label="概念界面">
+ <section id="first" class="screen" hidden>
+  <div class="row"><h2>已存到照片</h2><span class="stamp">小票</span></div>
+  <div class="print" role="img" aria-label="海岸样片"><i></i><i></i><i></i></div>
+  <div class="sheet"><div class="row">电影三联<span>自动</span></div><p>选入 3 / 12 张　·　原声来自第 2 格</p>
+   <button class="white" data-next="choose">下次也帮我选</button>
+  </div>
+ </section>
+ <section id="choose" class="screen" hidden>
+  <h2>自动出片</h2>
+  <p>只在这台 iPhone 上挑选，不会自动存到相册。</p>
+  <div class="sheet">
+   <label><input name="source" type="radio" checked>近期实况</label>
+   <label><input name="source" type="radio">只看收藏</label>
+  </div>
+  <p>只看今天和昨天拍摄的实况，仅限开启后拍摄且允许读取的照片。随时可以关闭。</p>
+  <div class="row">作品提醒<span>关闭</span></div>
+  <button class="white" data-next="home" style="margin-top:auto">开启</button>
+  <button class="plain" id="cancelSetup">暂不开启</button>
+ </section>
+ <section id="home" class="screen">
+  <div class="row"><span class="brand">Triptych</span><span class="stamp">周六傍晚</span>
+   <button class="options" id="more" aria-label="作品选项" aria-controls="options" aria-expanded="false">•••</button>
+  </div>
+  <div class="print" role="img" aria-label="电车、海边回眸与落日三联样片"><i></i><i></i><i></i></div>
+  <button class="white" data-next="view">看实况</button>
+  <div class="sheet" id="options" hidden>
+   <button id="dismiss">不再显示这组</button>
+   <button id="cancel">取消</button>
+  </div>
+  <div id="dismissed" class="sheet" hidden>
+   <p>这组已隐藏。相册里的照片都还在。</p><button id="restore">撤销</button>
+  </div>
+  <p id="off" role="status" hidden>自动出片已关闭。仍可手动选片。</p>
+  <div id="homeActions" class="row">
+   <button id="manual" aria-haspopup="dialog">从相册选择</button>
+   <button id="settings" aria-haspopup="dialog">自动出片</button>
+  </div>
+  <dialog id="picker" aria-labelledby="manualTitle">
+   <form method="dialog" class="sheet">
+    <h2 id="manualTitle">手动选片</h2>
+    <p>App 会打开系统选片器。分镜用三张样片演示，不访问你的相册。</p>
+    <button class="white" value="demo">用样片显影</button>
+    <button value="cancel">取消</button>
+   </form>
+  </dialog>
+  <dialog id="preferences" aria-labelledby="settingsTitle">
+   <form method="dialog" class="sheet">
+    <h2 id="settingsTitle">自动出片</h2>
+    <p id="scope"></p>
+    <p>关闭后清除未保留的自动作品。已保留的草稿和相册照片不变。</p>
+    <button id="mute" value="mute" hidden>仅关闭作品提醒</button>
+    <button value="stop">关闭自动出片</button>
+    <button value="cancel">返回</button>
+   </form>
+  </dialog>
+ </section>
+ <section id="pending" class="screen" hidden>
+  <div class="row"><span class="brand">Triptych</span><span class="stamp">样片</span></div>
+  <div class="print alt" role="img" aria-label="静态样片"><i></i><i></i><i></i></div>
+  <div class="sheet">
+   <h2>周六傍晚</h2><p>已找到一组实况</p>
+   <button class="white" data-next="active">用这组显影</button>
+  </div>
+ </section>
+ <section id="active" class="screen lock" hidden>
+  <button class="progress" data-next="view">
+   <span class="row">正在合成<span class="stamp">65%</span></span>
+   <progress aria-label="示意进度" value="65" max="100"></progress>
+  </button>
+  <div>星期六</div><div class="time">18:12</div>
+  <div style="flex:1"></div>
+ </section>
+ <section id="alert" class="screen lock" hidden>
+  <div style="margin-top:16%">星期六</div><div class="time">19:26</div>
+  <button class="notice" data-next="view">
+   <span>Triptych</span>有一张新作品<span>点开回看</span>
+  </button>
+ </section>
+ <section id="view" class="screen full" hidden>
+  <div class="row"><span class="stamp">◎ LIVE</span><span class="stamp">三联 · 自动</span></div>
+  <div class="print" role="img" aria-label="海岸三联样片"><i></i><i></i><i></i></div>
+  <span id="saved" role="status" hidden>已存到照片 · 示意</span>
+  <div class="row"><button id="swap">换中格</button><button class="white" id="save">存到照片</button><button class="white" id="receipt" data-next="permission" hidden>查看小票</button>
+   <button class="white" id="done" data-next="home" hidden>完成</button></div>
+ </section>
+ <section id="permission" class="screen" hidden>
+  <div class="row"><h2>已存到照片</h2><span class="stamp">小票</span></div>
+  <div class="print" role="img" aria-label="已另存的三联样片"><i></i><i></i><i></i></div>
+  <div class="sheet" id="offer">
+   <p>这次从 12 张实况里选出了 3 张。</p>
+   <button class="white" id="ask">以后做好了提醒我</button>
+   <button class="plain" data-next="home">暂不开启</button>
+  </div>
+  <div class="sheet" id="confirm" hidden>
+   <h2>作品提醒</h2>
+   <p>仅在傍晚尝试提醒，每周最多两次。通知里不会放照片。可在「自动出片」里关闭。</p>
+   <button class="white" data-next="alert">开启提醒</button>
+   <button class="plain" id="back">返回</button>
+  </div>
+ </section>
+</div>
+</article>
+<footer>只用静态合成样片，按钮演示页面跳转。不会读写相册、播放实况或发通知。<span>06　/　设计提案</span></footer>
+</main>
+<script>
+const scenes = {
+ first: ['首次另存','先让作品说话','用户主动打开小票时，才看见下一次的邀请。关闭小票就可以离开，原来的分享流程照常。'],
+ choose: ['选择范围','一次只做一个决定','在自己的 iPhone 上挑选。用户确认后才按需申请图库权限。提醒单独开启，默认关闭。'],
+ home: ['打开首页','拍完以后，留一张给你','回家打开 App，拍过的海边已经洗成一张三联。点「看实况」直接回看。想跳过这一组，可以点右上角的选项。'],
+ pending: ['只有候选','来不及，就等你回来','系统没有给够时间。回到首页仍能从已经挑好的这一组开始。现在不发通知，也不显示 LIVE。'],
+ active: ['主动显影','离开后，看一眼进度','你点了显影，随后离开 App。允许实时活动时显示真实阶段。这里模拟展开的灵动岛，点进度看完成后的落点。'],
+ alert: ['傍晚提醒','值得看，再提醒','这是另一次拍摄。用户单独开启了提醒，新的实况已通过校验。锁屏只留一句话。点开后直接回到对应作品。'],
+ view: ['回看作品','只换你想换的那一格','点「换中格」比较另一张，再点一次撤销。上格和下格保持不动。原生回看页可按住播放，分镜只演示静态构图。'],
+ permission: ['开启提醒','想再收到，才开提醒','第一次主动保存自动作品后，在小票里决定要不要收到下一次提醒。确认后才申请系统权限。分镜略过系统弹窗，演示下一次拍摄。']
+};
+const byId = id => document.getElementById(id);
+const nav = document.querySelector('nav');
+const print = document.querySelector('#view .print');
+const ids = Object.keys(scenes);
+for (const [i,id] of ids.entries()) {
+ const button = document.createElement('button');
+ const number = String(i+1).padStart(2,'0');
+ button.innerHTML = '<span class="num">'+number+'</span>'+scenes[id][0];
+ button.dataset.next = id;
+ nav.append(button);
+ byId('scene').add(new Option(number+'  '+scenes[id][0],id));
+}
+let canOffer = true;
+let disabled = false;
+let skipped = false;
+let reminders = false;
+function show(id, source) {
+ // Scene navigation starts an independent example. In-scene actions keep the choice.
+ if (!source || source === 'choose') {
+  disabled = skipped = false;
+  reminders = id === 'alert';
+ }
+ if (id === 'alert') reminders = true;
+ canOffer = !reminders && source !== 'active';
+ const [,title,description] = scenes[id];
+ byId('index').textContent = 'TRIPTYCH    /    0'+(ids.indexOf(id)+1)+' — 0'+ids.length;
+ byId('title').textContent = title;
+ byId('description').textContent = description;
+ byId('scene').value = id;
+ setDismissed(skipped || disabled);
+ byId('dismissed').hidden = !skipped || disabled;
+ byId('off').hidden = !disabled;
+ setOffer(false);
+ byId('permission').querySelector('.print').classList.toggle('alt',id === 'permission' && print.classList.contains('alt'));
+ for (const name of ids) byId(name).hidden = name !== id;
+ for (const button of nav.children) {
+  if (button.dataset.next === id) button.setAttribute('aria-current','step');
+  else button.removeAttribute('aria-current');
+ }
+ setSaved(false);
+ print.classList.remove('alt');
+ byId('swap').textContent = '换中格';
+}
+document.querySelectorAll('[data-next]').forEach(button => {
+ button.onclick = () => {
+  const target = button.dataset.next;
+  show(target, button.closest('section')?.id);
+  if (!nav.contains(button)) byId(target).querySelector('button:not([hidden], [hidden] button), input').focus({preventScroll:true});
+ };
+});
+function setOptions(open) {
+ byId('options').hidden = !open;
+ byId('more').setAttribute('aria-expanded',String(open));
+}
+byId('more').onclick = () => setOptions(byId('options').hidden);
+byId('cancel').onclick = () => {setOptions(false);byId('more').focus()};
+function setDismissed(value) {
+ setOptions(false);
+ for (const item of byId('home').querySelectorAll('.print,[data-next=view],#more,.stamp')) item.hidden = value;
+ byId('dismissed').hidden = !value;
+}
+byId('dismiss').onclick = () => {skipped = true;setDismissed(true);byId('restore').focus()};
+byId('restore').onclick = () => {skipped = false;setDismissed(false);byId('more').focus()};
+function openSheet(id) {
+ setOptions(false);
+ const dialog = byId(id);
+ dialog.returnValue = '';
+ dialog.showModal();
+}
+byId('manual').onclick = () => openSheet('picker');
+byId('picker').onclose = () => {
+ if (byId('picker').returnValue !== 'demo') return;
+ show('active','picker');
+ byId('active').querySelector('button').focus();
+};
+byId('cancelSetup').onclick = () => {
+ show(disabled ? 'home' : 'first','cancelSetup');
+ (disabled ? byId('settings') : byId('first').querySelector('button')).focus();
+};
+byId('settings').onclick = () => {
+ if (!byId('off').hidden) {
+  show('choose','settings');
+  document.querySelector('#choose input:checked').focus();
+  return;
+ }
+ const scope = document.querySelector('#choose input:checked').parentElement.textContent;
+ byId('scope').textContent = scope + (reminders ? '　·　作品提醒开启' : '　·　作品提醒关闭');
+ byId('mute').hidden = !reminders;
+ openSheet('preferences');
+};
+byId('preferences').onclose = () => {
+ const choice = byId('preferences').returnValue;
+ if (choice === 'mute') reminders = false;
+ if (choice !== 'stop') return;
+ disabled = true;
+ reminders = false;
+ setDismissed(true);
+ byId('dismissed').hidden = true;
+ byId('off').hidden = false;
+ byId('manual').focus();
+};
+byId('scene').onchange = event => show(event.target.value);
+byId('swap').onclick = () => {
+ setSaved(false);
+ byId('swap').textContent = print.classList.toggle('alt') ? '撤销' : '换中格';
+};
+function setSaved(saved) {
+ byId('saved').hidden = !saved;
+ byId('receipt').hidden = !saved || !canOffer;
+ byId('done').hidden = !saved || canOffer;
+ byId('save').hidden = saved;
+}
+byId('save').onclick = () => {setSaved(true);byId(canOffer ? 'receipt' : 'done').focus()};
+function setOffer(asking) {
+ byId('offer').hidden = asking;
+ byId('confirm').hidden = !asking;
+}
+byId('ask').onclick = () => {setOffer(true);byId('confirm').querySelector('button').focus()};
+byId('back').onclick = () => {setOffer(false);byId('ask').focus()};
+show('home');
+</script>
+</html>

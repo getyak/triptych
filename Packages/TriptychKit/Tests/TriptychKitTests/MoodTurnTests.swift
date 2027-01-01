@@ -19,6 +19,7 @@ private func darkroom() throws -> PrintSession {
     session.undo()
     #expect(session == origin)
     #expect(session.undoKind == .frame)
+    #expect(session.undoFrameSlot == 1)
 }
 
 @Test func returningToTheStartingDetentLeavesNoHistoryEvenAtCapacity() throws {
@@ -56,4 +57,24 @@ private func darkroom() throws -> PrintSession {
     session.undo()
     #expect(session.current == first.current)
     #expect(!session.canUndo)
+}
+
+@Test func undoTimeBelongsOnlyToTheChangedSlot() throws {
+    var session = try darkroom()
+    #expect(session.undoFrameSlot == nil)
+    session.setPeak(1.5, slot: 1, duration: 3)
+    session.setPeak(1.6, slot: 2, duration: 3)
+    #expect(session.undoFrameSlot == 2)
+    session.setPeak(nil, slot: 1, duration: 3)
+    #expect(session.undoFrameSlot == 1)
+    session.toggleMute()
+    #expect(session.undoFrameSlot == nil)
+    session.undo()
+    _ = session.replace(slot: 2, alternatives: [3])
+    #expect(session.undoFrameSlot == nil)
+    session.undo()
+    session.undo()
+    #expect(session.undoFrameSlot == 2)
+    session.select(.hero)
+    #expect(session.undoFrameSlot == nil)
 }

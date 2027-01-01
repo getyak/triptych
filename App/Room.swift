@@ -61,6 +61,7 @@ final class Room {
     /// A completed Photos transaction is an event, independent of the draft's
     /// saved state. Undo and reopening can restore that state without a write.
     private(set) var saveNotice: UUID?
+    private(set) var frameNotice: String?
     var saved: Bool {
         guard let recipe = printedRecipe else { return false }
         return draft?.isSaved(recipe) == true
@@ -86,6 +87,7 @@ final class Room {
     func background() {
         foreground = false
         saveNotice = nil
+        frameNotice = nil
         playing = false
         dial.stop()
         #if DEBUG
@@ -253,7 +255,15 @@ final class Room {
         light.advance(phase, progress)
     }
 
+    func undo() {
+        change(restoring: draft?.session.undoFrameSlot) { $0.undo() }
+    }
+
     func change(_ body: (inout PrintSession) -> Void) {
+        change(restoring: nil, body)
+    }
+
+    private func change(restoring slot: Int?, _ body: (inout PrintSession) -> Void) {
         guard !saving, !closing, !pending, let previous = edit else { return }
         guard var updated = draft else { return }
         body(&updated.session)
@@ -268,7 +278,7 @@ final class Room {
         let sameLayout = next.layout == previous.layout
         let replacement = sameLayout && next.indices != previous.indices
         let reframed = sameLayout && next.peaks != previous.peaks
-        develop(onPreview: replacement ? .shutter : reframed ? .latch : nil)
+        develop(onPreview: replacement ? .shutter : reframed ? .latch : nil, restoring: slot)
     }
 
     func replace(_ slot: Int) {
@@ -314,7 +324,7 @@ final class Room {
         change { $0.setPeak(seconds, slot: slot, duration: duration) }
     }
 
-    private func develop(first: Bool = false, onPreview: Dial.Pulse? = nil) {
+    private func develop(first: Bool = false, onPreview: Dial.Pulse? = nil, restoring slot: Int? = nil) {
         guard let direction, let draft, let roll else { return }
         let edit = draft.session.current
         let audio = hasSound ? soundSlot : nil
@@ -328,6 +338,7 @@ final class Room {
         live = nil
         pair = nil
         saveNotice = nil
+        frameNotice = nil
         printedRecipe = nil
         #if DEBUG
         if !first { measurements.start(.edit) }
@@ -377,6 +388,12 @@ final class Room {
                 printedRecipe = recipe
                 pair = result
                 live = photo
+                if foreground, let slot, edit.indices.indices.contains(slot) {
+                    let index = edit.indices[slot]
+                    let time = edit.peaks[index] ?? direction.shots[index].peak
+                    let value = time.formatted(.number.precision(.fractionLength(2)))
+                    frameNotice = "第 \(slot + 1) 格已回到 \(value) 秒"
+                }
                 progress = 100
                 busy = false
                 #if DEBUG
@@ -412,6 +429,7 @@ final class Room {
               let pair, let roll, let recipe = printedRecipe,
               var copy = draft else { return }
         playing = false
+        frameNotice = nil
         saving = true
         Task {
             defer { saving = false }
@@ -450,6 +468,7 @@ final class Room {
         closing = true
         dial.cancelPending()
         saveNotice = nil
+        frameNotice = nil
         #if DEBUG
         measurements.finish(complete: false)
         #endif

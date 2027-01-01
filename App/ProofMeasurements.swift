@@ -19,6 +19,7 @@ final class ProofMeasurements: NSObject {
         var callbacksOverBudget = 0
         var maxIntervalMS = 0
         var complete = false
+        var retried = false
     }
 
     private var display: CADisplayLink?
@@ -39,6 +40,8 @@ final class ProofMeasurements: NSObject {
         display = link
         link.add(to: .main, forMode: .common)
     }
+
+    func retry() { sample?.retried = true }
 
     func preview() { sample?.previewMS = Int((CACurrentMediaTime() - started) * 1000) }
 

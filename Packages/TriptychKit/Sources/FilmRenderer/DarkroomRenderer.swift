@@ -95,10 +95,10 @@ public actor DarkroomRenderer {
     }
 
     public func render(_ plan: PrintComposition, mood: Mood, audioIndex: Int?, directory: URL,
+                       onRetry: @Sendable () -> Void = {},
                        progress: @Sendable (Double) -> Void) async throws -> LivePair {
-        let frames = plan.frames, exposures = plan.exposures, layout = plan.layout
-        guard !frames.isEmpty, directory.isFileURL,
-              audioIndex.map(exposures.indices.contains) ?? true else { throw FilmError.invalidPlan }
+        guard !plan.frames.isEmpty, directory.isFileURL,
+              audioIndex.map(plan.exposures.indices.contains) ?? true else { throw FilmError.invalidPlan }
         // The actor can be reentered between AV calls. Never overlap encoders
         // when a newer revision arrives before cancellation finishes.
         let deadline = ContinuousClock.now.advanced(by: .seconds(90))
@@ -108,7 +108,23 @@ public actor DarkroomRenderer {
         }
         printing = true
         defer { printing = false }
+        return try await RenderRecovery.run { reduced in
+            if reduced {
+                onRetry()
+                clearPreview()
+                lab = FilmLab()
+            }
+            return try await renderAttempt(plan, mood: mood, audioIndex: audioIndex, directory: directory,
+                                           deadline: deadline, reduced: reduced, progress: progress)
+        }
+    }
+
+    private func renderAttempt(_ plan: PrintComposition, mood: Mood, audioIndex: Int?, directory: URL,
+                               deadline: ContinuousClock.Instant, reduced: Bool,
+                               progress: @Sendable (Double) -> Void) async throws -> LivePair {
+        let frames = plan.frames, exposures = plan.exposures, layout = plan.layout
         try checkResources()
+        guard .now < deadline else { throw FilmError.timedOut }
         let id = UUID().uuidString
         let pair = try LivePair(still: directory.appending(path: id + ".jpg"),
                                 movie: directory.appending(path: id + ".mov"), identifier: id)
@@ -137,40 +153,61 @@ public actor DarkroomRenderer {
             sound = nil
         }
 
+        let moving = clips.indices.filter { layout != .contact || $0 == (audioIndex ?? 0) }
+        let load = RenderLoad(bytesPerFrame: moving.reduce(0) { $0 + clips[$1].frameBytes }, reduced: reduced)
+        if !load.streaming { clearPreview() }
         var readers: [Int: ExposureReader] = [:]
         defer { for reader in readers.values { reader.cancel() } }
-        var images = Array(repeating: CIImage.empty(), count: clips.count)
+        var stills = Array(repeating: CIImage.empty(), count: clips.count)
         for i in clips.indices {
             try checkResources()
-            if layout == .contact && i != (audioIndex ?? 0) {
-                images[i] = try await clips[i].thumbnail(maximum: 1440)
-            } else {
+            if !moving.contains(i) {
+                stills[i] = try await clips[i].thumbnail(maximum: 1440)
+            } else if load.streaming {
                 readers[i] = try ExposureReader(clip: clips[i], start: edits[i].start, duration: duration)
             }
         }
         let writer = try PrintWriter(pair: pair, sound: sound)
         defer { writer.cancel() }
         try writer.start(cover: cover)
-        // Low power may slow a print, but it must not change a saved recipe.
-        for frame in 0..<window.count {
-            try checkResources()
-            guard .now < deadline else { throw FilmError.timedOut }
-            let time = CMTime.frame(frame)
-            for (i, reader) in readers {
-                images[i] = try await reader.image(at: time)
-            }
-            try checkResources()
-            let frameImage = try autoreleasepool {
-                let image = try lab.image(images, frames: frames, exposures: exposures, mood: mood, process: plan.process,
-                                          phase: frame - window.cover, halo: true)
-                if frame == window.cover {
-                    try LiveMetadata.writeStill(snapshot(image), to: pair)
+        // Only the decoder schedule changes. Both paths use the same original
+        // pixels, frame clock, color graph, audio samples and one continuous MOV.
+        for batch in load.windows(count: window.count) {
+            var decoded: [Int: [CIImage]] = [:]
+            if !load.streaming {
+                for i in moving {
+                    try checkResources()
+                    guard .now < deadline else { throw FilmError.timedOut }
+                    decoded[i] = try await ExposureReader.read(batch, clip: clips[i], start: edits[i].start)
                 }
-                return image
             }
-            let buffer = try writer.develop(frameImage, using: lab)
-            try await writer.append(buffer, time: time)
-            progress(Double(frame + 1) / Double(window.count) * 0.95)
+            for frame in batch {
+                try checkResources()
+                guard .now < deadline else { throw FilmError.timedOut }
+                let time = CMTime.frame(frame)
+                var images = stills
+                for i in moving {
+                    if let reader = readers[i] {
+                        images[i] = try await reader.image(at: time)
+                    } else if let samples = decoded[i] {
+                        images[i] = samples[frame - batch.lowerBound]
+                    } else {
+                        throw FilmError.invalidPlan
+                    }
+                }
+                try checkResources()
+                let frameImage = try autoreleasepool {
+                    let image = try lab.image(images, frames: frames, exposures: exposures, mood: mood,
+                                              process: plan.process, phase: frame - window.cover, halo: true)
+                    if frame == window.cover {
+                        try LiveMetadata.writeStill(snapshot(image), to: pair)
+                    }
+                    return image
+                }
+                let buffer = try writer.develop(frameImage, using: lab)
+                try await writer.append(buffer, time: time)
+                progress(Double(frame + 1) / Double(window.count) * 0.95)
+            }
         }
         try Task.checkCancellation()
         try await writer.finish(duration: duration)

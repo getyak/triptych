@@ -20,6 +20,7 @@ struct SourceClip {
     let length: Int
     let transform: CGAffineTransform
     let hdr: Bool
+    let frameBytes: Int
 
     init(_ input: Exposure) async throws {
         guard input.peak.isFinite, input.peak >= 0 else { throw FilmError.invalidFrame }
@@ -30,7 +31,11 @@ struct SourceClip {
         self.video = video
         hdr = try await video.load(.mediaCharacteristics).contains(.containsHDRVideo)
         let duration = try await asset.load(.duration)
-        let (trackRange, transform) = try await video.load(.timeRange, .preferredTransform)
+        let (trackRange, transform, size) = try await video.load(.timeRange, .preferredTransform, .naturalSize)
+        // 4:2:0 bi-planar playback uses 16-bit containers for HDR channels.
+        let pixels = abs(size.width * size.height)
+        guard pixels.isFinite, pixels > 0 else { throw FilmError.invalidFrame }
+        frameBytes = Int(min(pixels, 100_000_000)) * (hdr ? 3 : 2)
         self.transform = transform
         range = CMTimeRange(start: .zero, duration: duration).intersection(trackRange)
         guard range.isValid, !range.isEmpty, range.duration.isNumeric, input.peak < range.duration.seconds else {
@@ -99,6 +104,20 @@ final class ExposureReader {
         try reader.start()
     }
 
+    /// Keep the hardware decoder and its internal lookahead local to this call.
+    /// The caller retains only the native samples needed by these output times.
+    static func read(_ frames: Range<Int>, clip: SourceClip, start: CMTime) async throws -> [CIImage] {
+        let reader = try ExposureReader(clip: clip, start: start + .frame(frames.lowerBound),
+                                        duration: .frame(frames.count))
+        defer { reader.cancel() }
+        var images: [CIImage] = []
+        for offset in 0..<frames.count {
+            try Task.checkCancellation()
+            images.append(try await reader.image(at: .frame(offset)))
+        }
+        return images
+    }
+
     func cancel() {
         if reader.status == .reading { reader.cancelReading() }
     }
@@ -109,6 +128,7 @@ final class ExposureReader {
             try Task.checkCancellation()
             if next == nil { next = try await provider.next() }
             guard let sample = next else {
+                if let error = reader.error { throw error }
                 ended = true
                 break
             }
@@ -133,7 +153,9 @@ final class ExposureReader {
             guard reader.status == .completed, target < reader.timeRange.end,
                   target < current.presentationTimeStamp + span else { throw FilmError.invalidFrame }
         }
-        return buffer.withUnsafeBuffer { CIImage(cvPixelBuffer: $0) }
-            .mappedForPrint(hdr: hdr).transformed(by: transform)
+        return autoreleasepool {
+            buffer.withUnsafeBuffer { CIImage(cvPixelBuffer: $0) }
+                .mappedForPrint(hdr: hdr).transformed(by: transform)
+        }
     }
 }

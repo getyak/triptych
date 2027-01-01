@@ -24,6 +24,8 @@ public struct Moment: Sendable {
     let people: Bool
     let brightness: Int
     let fingerprint: UInt64
+    public internal(set) var actionArea: CGRect? = nil
+    var divided = false
     var cues = ShotCues()
     var durationTicks: Int?
     var inspectedTicks = Set<Int>()

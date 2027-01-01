@@ -27,6 +27,19 @@ struct Receipt: View {
                 LabeledContent("母版", value: edit.layout.title)
                 LabeledContent("选入", value: "\(edit.indices.count) / \(room.count)")
                 LabeledContent("氛围", value: edit.mood.title)
+                if let review = room.review {
+                    let prefix = room.improvedFrom.map { String($0) + " → " } ?? ""
+                    LabeledContent("成片检查", value: prefix + String(review.score) + " / 100")
+                    Text("根据封面曝光、取景、色调与细节计算。只在本机检查。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    if !review.dividedSlots.isEmpty {
+                        Text("第 " + review.dividedSlots.map { String($0 + 1) }.joined(separator: "、") + " 格可能已有分隔线，可换一张原片。")
+                            .font(.footnote)
+                    }
+                    if !edit.locks.isEmpty {
+                        Text("已锁定第 " + edit.locks.sorted().map { String($0 + 1) }.joined(separator: "、") + " 格")
+                    }
+                }
                 if let slot = room.soundSlot {
                     LabeledContent("原声", value: edit.muted ? "静音" : "第 \(slot + 1) 格")
                 } else { LabeledContent("原声", value: "无原声") }

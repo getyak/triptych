@@ -92,7 +92,11 @@ final class ExposureReader {
         let flip = CGAffineTransform(scaleX: 1, y: -1)
         transform = flip.concatenating(clip.transform).concatenating(flip)
         reader = try AVAssetReader(asset: clip.asset)
-        reader.timeRange = CMTimeRange(start: start, duration: duration)
+        // A variable-rate sample may cross the artificial end of a batch.
+        // Give the reader bounded lookahead for its next real PTS instead of
+        // estimating the final sample duration from an earlier, faster beat.
+        let end = min(clip.range.end, start + duration + .frame(3))
+        reader.timeRange = CMTimeRange(start: start, end: end)
         let output = AVAssetReaderTrackOutput(track: clip.video, outputSettings: [
             kCVPixelBufferPixelFormatTypeKey as String: hdr
                 ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange

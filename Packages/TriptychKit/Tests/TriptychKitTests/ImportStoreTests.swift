@@ -318,3 +318,32 @@ private let intake = (0..<3).map { IntakeFrame(identifier: "mock-\($0)", stillTy
         #expect(try await recovered.pending() == [waiting])
     }
 }
+
+@Test func remixAppendForksOnceAndDoesNotConsumeTheOriginalLease() async throws {
+    try await withInbox { root in
+        let store = ImportStore(root: root)
+        let batch = try await populate(store)
+        try await store.commit(batch, frames: intake)
+        let previous = try #require(try await store.claim())
+        let report = try await store.collect(count: 2, extending: previous, prepare: { _, pairs in
+            #expect(pairs.map(\.identifier) == ["mock-0","mock-1","mock-2","fresh"])
+        }) { _, source, slot, folder in
+            for ext in ["jpg","mov"] {
+                try Data([8]).write(to: folder.appending(path: "\(slot).\(ext)"))
+            }
+            return IntakeFrame(identifier: source == 0 ? "mock-1" : "fresh", stillType: .jpg)
+        }
+        #expect(report.skipped == 1 && report.count == 4)
+        let added = try await store.switchRoll(from: previous, to: report.id)
+        #expect(added.pairs.count == 4)
+        await #expect(throws: IntakeError.lostLease) {
+            _ = try await store.collect(count: 1, extending: previous) { _,_,_,_ in intake[0] }
+        }
+        await #expect(throws: IntakeError.duplicate) {
+            _ = try await store.collect(count: 1, extending: added) { _,_,_,_ in intake[0] }
+        }
+        let prior = try await store.switchRoll(from: added, to: previous.id)
+        #expect(prior.pairs.count == 3)
+        #expect(try await store.pending() == [added.id])
+    }
+}

@@ -52,6 +52,13 @@ actor ProofFiles {
         return url
     }
 
+    func discard(_ pair: LivePair, in folder: URL) {
+        guard folder.pathExtension == "proof", folder.deletingLastPathComponent().path == directory.path else { return }
+        for url in [pair.still, pair.movie] where url.deletingLastPathComponent().path == folder.path {
+            try? fm.removeItem(at: url)
+        }
+    }
+
     func retire(_ folder: URL?) {
         if let folder, folder.pathExtension == "proof" { try? fm.removeItem(at: folder) }
     }

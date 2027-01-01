@@ -10,6 +10,15 @@ public struct PrintEdit: Codable, Sendable, Equatable {
     /// These indices select the initial panel geometry, independent of later replacements.
     public fileprivate(set) var framingSources: [Int]?
     fileprivate var crops: [Int: TileCrop]?
+    // Pins belong to a layout, never to its exported pixels or Photos receipt.
+    fileprivate var pinned: Set<Int>?
+    public var locks: Set<Int> { pinned ?? [] }
+
+    public func accepts(_ selection: [Int]) -> Bool {
+        indices.count == selection.count && Set(selection).count == indices.count
+            && locks.allSatisfy { indices.indices.contains($0) && indices[$0] == selection[$0] }
+    }
+
     fileprivate var parked: [Int: Double]?
 
     /// The thumbnail drawer includes hidden sources, whose edits are not printed.
@@ -29,6 +38,7 @@ public struct PrintEdit: Codable, Sendable, Equatable {
         // is only an editing aid, not another rendered pixel dependency.
         copy.framingSources = nil
         copy.parked = nil
+        copy.pinned = nil
         copy.crops = crops?.filter { indices.contains($0.key) }
         if copy.crops?.isEmpty == true { copy.crops = nil }
         return copy
@@ -44,7 +54,7 @@ public struct PrintEdit: Codable, Sendable, Equatable {
     }
 
     fileprivate func valid(count: Int, durations: [Double]?) -> Bool {
-        layout.slots.contains(indices.count) && Set(indices).count == indices.count
+        locks.allSatisfy(indices.indices.contains) && layout.slots.contains(indices.count) && Set(indices).count == indices.count
             && indices.allSatisfy { (0..<count).contains($0) }
             && (framingSources.map { ids in
                 ids.count == indices.count && Set(ids).count == ids.count
@@ -66,7 +76,7 @@ public struct PrintSession: Codable, Sendable, Equatable {
     public private(set) var current: PrintEdit
     private var others: [PrintLayout: PrintEdit]
     private var history: [PrintLayout: [PrintEdit]] = [:]
-    private let count: Int
+    private var count: Int
 
     public init(order: [PrintLayout: [Int]], count: Int, lockPanels: Bool = false,
                 initialMood: Mood = .automatic) throws {
@@ -125,13 +135,14 @@ public struct PrintSession: Codable, Sendable, Equatable {
         current = next
     }
 
-    public enum UndoKind: Sendable, Equatable { case replacement, mood, frame, sound, crop }
+    public enum UndoKind: Sendable, Equatable { case replacement, mood, frame, sound, crop, lock }
 
     /// Inspect the actual undo stack so an open draft and a restored one
     /// describe the same operation, without persisting a second history.
     public var undoKind: UndoKind? {
         guard let last = history[current.layout]?.last else { return nil }
         if last.indices != current.indices { return .replacement }
+        if last.locks != current.locks { return .lock }
         if last.crops != current.crops { return .crop }
         if last.peaks != current.peaks { return .frame }
         if last.mood != current.mood { return .mood }
@@ -206,30 +217,71 @@ public struct PrintSession: Codable, Sendable, Equatable {
         }
     }
 
-    public mutating func arrange(_ selection: [Int]) {
-        guard current.layout == .triptych, selection.count == 3, Set(selection).count == 3,
-              selection.allSatisfy({ (0..<count).contains($0) }), current.indices != selection else { return }
+    public mutating func extend(to total: Int) throws {
+        guard total > count, Journey.size.contains(total) else { throw ImportFailure.count(total) }
+        count = total
+    }
+
+    public mutating func toggleLock(_ slot: Int) {
+        guard current.indices.indices.contains(slot) else { return }
         change {
-            $0.move(to: selection)
-            $0.framingSources = selection
+            var pins = $0.locks
+            if !pins.insert(slot).inserted { pins.remove(slot) }
+            $0.pinned = pins.isEmpty ? nil : pins
         }
+    }
+
+    public mutating func arrange(_ selection: [Int]) {
+        guard current.layout == .triptych else { return }
+        remix(selection)
+    }
+
+    public mutating func remix(_ selection: [Int]) {
+        guard current.accepts(selection), selection.allSatisfy({ (0..<count).contains($0) }),
+              current.indices != selection else { return }
+        change {
+            let guide = $0.framingSources ?? $0.indices
+            $0.move(to: selection)
+            $0.framingSources = $0.locks.isEmpty ? selection : guide
+        }
+    }
+
+    /// A reviewed remix is one undo step, including any framing correction.
+    public mutating func refine(_ selection: [Int], crop: TileCrop, slot: Int) {
+        guard current.accepts(selection), selection.indices.contains(slot), !current.locks.contains(slot),
+              selection.allSatisfy({ (0..<count).contains($0) }), crop.isValid else { return }
+        var proposal = self
+        proposal.remix(selection)
+        guard proposal.current.crop(slot: slot) == nil, proposal.current.peaks[selection[slot]] == nil else { return }
+        proposal.setCrop(crop, slot: slot)
+        change { $0 = proposal.current }
+    }
+
+    /// One explicit tap can swap two occupied slots, including in a three-photo roll.
+    @discardableResult
+    public mutating func choose(_ source: Int, slot: Int) -> Bool {
+        guard current.indices.indices.contains(slot), (0..<count).contains(source),
+              !current.locks.contains(slot), source != current.indices[slot] else { return false }
+        var selection = current.indices
+        if let other = selection.firstIndex(of: source) {
+            guard !current.locks.contains(other) else { return false }
+            selection.swapAt(slot, other)
+        } else { selection[slot] = source }
+        change {
+            if $0.framingSources == nil && !$0.locks.isEmpty { $0.framingSources = $0.indices }
+            $0.move(to: selection)
+        }
+        return true
     }
 
     @discardableResult
     public mutating func replace(slot: Int, alternatives: [Int]) -> Bool {
-        guard current.indices.indices.contains(slot) else { return false }
-        let old = current.indices[slot]
-        let choices = alternatives.filter { (0..<count).contains($0) && $0 != old }
+        guard current.indices.indices.contains(slot), !current.locks.contains(slot) else { return false }
+        let choices = alternatives.filter { (0..<count).contains($0) && $0 != current.indices[slot] }
         if let next = choices.first(where: { !current.indices.contains($0) }) {
-            change {
-                var indices = $0.indices
-                indices[slot] = next
-                $0.move(to: indices)
-            }
-        } else if current.layout == .contact, let other = choices.first,
-                  let second = current.indices.firstIndex(of: other) {
-            change { $0.indices.swapAt(slot, second) }
-        } else { return false }
-        return true
+            return choose(next, slot: slot)
+        }
+        if current.layout == .contact, let other = choices.first { return choose(other, slot: slot) }
+        return false
     }
 }

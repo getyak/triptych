@@ -290,6 +290,10 @@ public actor LocalDirector {
         if union.isNull, let selectedFrame {
             focalArea = try await Self.attention(in: selectedFrame, deadline: deadline)
         }
+        // Require support in adjacent measurements around the chosen cover.
+        let moving = movements.filter { abs($0.time - winner.pts) < 0.45 }.compactMap { $0.measurement.subject }
+        let coherent = moving.filter { box in moving.filter { box.intersects($0) }.count >= 2 }
+        let action = coherent.min { $0.width * $0.height < $1.width * $1.height }
         var cues = ShotCues()
         cues.subject = winner.subject ?? focalArea
         cues.motion = MotionCue.strongest(in: movements, peak: winner.pts)
@@ -307,11 +311,14 @@ public actor LocalDirector {
         }
         try Self.check(deadline)
         let durationTicks = Int(range.duration.convertScale(scale, method: .roundTowardZero).value)
-        return Moment(peak: winner.pts, duration: length, cover: cover,
+        var moment = Moment(peak: winner.pts, duration: length, cover: cover,
                       protectedArea: union.isNull ? nil : union, hasAudio: hasAudio,
                       score: winner.score, uprightSize: size, prefersPortrait: portrait && !union.isNull && union.height > 0.5,
                       focalArea: focalArea, people: winner.people, brightness: winner.brightness,
                       fingerprint: winner.fingerprint, cues: cues, durationTicks: durationTicks, inspectedTicks: inspectedTicks)
+        moment.actionArea = action
+        if let selectedFrame { moment.divided = InteriorRule.likely(in: selectedFrame) }
+        return moment
     }
 
     private static func videoRange(_ asset: AVAsset) async throws -> (CMTimeRange, AVAssetTrack) {

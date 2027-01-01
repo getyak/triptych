@@ -1,3 +1,4 @@
+import AgentHarness
 import DesignSystem
 import MediaEngine
 import SwiftUI
@@ -6,6 +7,8 @@ struct ImportRequest: Identifiable {
     let id = UUID()
     let scope: QuickScope?
     let layout: PrintLayout
+    var addition: RollAddition?
+    var limit: Int { Journey.size.upperBound - (addition?.active.pairs.count ?? 0) }
 }
 
 extension QuickScope {
@@ -36,10 +39,12 @@ struct LiveImportPicker: View {
             if let scope = request.scope, !manual {
                 QuickImportView(scope: scope, layout: request.layout, manual: { manual = true }, completion: completion)
             } else if selection.isEmpty {
-                SystemPicker { providers in
+                SystemPicker(limit: request.limit) { providers in
                     if providers.isEmpty { completion(nil) }
                     else { selection = providers }
                 }
+            } else if let addition = request.addition {
+                AddingPhotos(addition: addition, providers: selection, completion: completion)
             } else {
                 IntakeProgress(providers: selection, fromShare: false, layout: request.layout, completion: completion)
             }
@@ -151,5 +156,64 @@ private struct QuickImportView: View {
                 message = (error as? IntakeError ?? .unavailable).localizedDescription
             }
         }
+    }
+}
+
+/// Create an independent, editable continuation. The previous roll and its
+/// Photos receipts remain valid if staging, validation or publication fails.
+struct RollAddition: Sendable {
+    let active: ImportedRoll
+    let snapshot: Draft
+    let files: ProofFiles
+    let slot: Int?
+
+    @concurrent func prepare(id: UUID, pairs: [LivePair]) async throws {
+        var next = snapshot
+        let start = active.pairs.count
+        guard pairs.count > start, pairs.prefix(start).map(\.identifier) == active.pairs.map(\.identifier)
+        else { throw IntakeError.lostLease }
+        let direction = try await LocalDirector().develop(pairs) { _ in }
+        try Task.checkCancellation()
+        let edit = snapshot.session.current
+        let anchor = edit.indices[edit.layout == .triptych ? 1 : 0]
+        let colors = try await matchRoll(pairs: pairs, direction: direction, reference: anchor)
+        try Task.checkCancellation()
+        try next.extend(to: pairs.count, grades: Array(colors.dropFirst(start)))
+        if let slot {
+            guard next.session.choose(start, slot: slot) else { throw IntakeError.lostLease }
+        }
+        try await files.record(next, id: id)
+    }
+}
+
+private struct AddingPhotos: View {
+    let addition: RollAddition
+    let providers: [NSItemProvider]
+    let completion: @MainActor (Result<UUID, Error>?) -> Void
+    @State private var checked = 0
+    @State private var work: Task<Void, Never>?
+
+    var body: some View {
+        VStack(spacing: 18) {
+            ProgressView().tint(Darkroom.amber)
+            Text(checked < providers.count ? "正在检查实况 \(checked) / \(providers.count)" : "正在分析新增画面")
+            Text("原草稿会保留，重复照片自动跳过").font(.callout).foregroundStyle(.secondary)
+            Button("取消", role: .cancel) { work?.cancel() }.frame(minHeight: 44)
+        }
+        .multilineTextAlignment(.center).padding(20)
+        .onAppear {
+            guard work == nil else { return }
+            work = Task {
+                do {
+                    let report = try await ImportStore.enqueue(
+                        providers: providers, layout: addition.snapshot.session.current.layout,
+                        extending: addition.active, prepare: { try await addition.prepare(id: $0, pairs: $1) },
+                        progress: { checked = $0 })
+                    completion(.success(report.id))
+                } catch is CancellationError { completion(nil) }
+                catch { completion(.failure(error)) }
+            }
+        }
+        .onDisappear { work?.cancel() }
     }
 }

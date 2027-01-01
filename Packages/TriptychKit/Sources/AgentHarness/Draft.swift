@@ -27,6 +27,14 @@ public struct Draft: Codable, Sendable {
         self.storedProcess = .refined
     }
 
+    /// The original sources keep their indices, grades, undo stack and receipts.
+    public mutating func extend(to count: Int, grades: [TileGrade]) throws {
+        guard !needsConfirmation, let prior = session.summary, count - grades.count == prior.count
+        else { throw ImportFailure.unavailable }
+        try session.extend(to: count)
+        colorPlan?.append(contentsOf: grades)
+    }
+
     public var needsConfirmation: Bool { pending != nil || priorWrite == true }
 
     public func isSaved(_ recipe: PrintRecipe) -> Bool {

@@ -95,6 +95,30 @@ public actor ImportStore {
         } catch { throw IntakeError.incomplete }
     }
 
+    /// Copy verified files into a new staging lease. The previous roll remains
+    /// independently reopenable even after a failed import or forced quit.
+    func seed(_ active: ImportedRoll, into folder: URL) throws -> [IntakeFrame] {
+        let root = try directory()
+        let db = try ImportLedger(directory: root)
+        guard let row = try db.run("""
+            SELECT id, manifest FROM rolls WHERE id=? AND state='claimed' AND owner=? AND token=?
+            """, [active.id.uuidString, process.uuidString, active.token.uuidString]).first
+        else { throw IntakeError.lostLease }
+        let checked = try Self.checkedRoll(row, token: active.token, root: root)
+        for pair in checked.pairs {
+            for file in [pair.still, pair.movie] {
+                try Task.checkCancellation()
+                do { try FileManager.default.copyItem(at: file, to: folder.appending(path: file.lastPathComponent)) }
+                catch { throw IntakeError.storage }
+            }
+        }
+        return try JSONDecoder().decode(Manifest.self, from: Data(row[1].utf8)).frames
+    }
+
+    func staged(_ frames: [IntakeFrame], in folder: URL) throws -> [LivePair] {
+        try Self.verify(frames, in: folder).0
+    }
+
     func begin() throws -> URL {
         let root = try directory()
         let db = try ImportLedger(directory: root)

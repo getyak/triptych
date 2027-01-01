@@ -270,7 +270,7 @@ struct FilmTests {
 extension FilmTests {
     /// Fresh synthetic material only. The 16-bit mono impulse and colour
     /// transition are at t=1.5 s in the original three-second clip.
-    private func fixture(in directory: URL, variableRate: Bool = false) async throws -> Exposure {
+    private func fixture(in directory: URL, variableRate: Bool = false, longSample: Bool = false) async throws -> Exposure {
         let url = directory.appending(path: "source.mov")
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
@@ -304,8 +304,10 @@ extension FilmTests {
             guard .now < deadline else { throw FilmError.timedOut }
             let previous = frame + packet
             let image = variableRate ? (frame.isMultiple(of: 3) ? red : green) : (frame < 45 ? red : green)
-            if frame < 90, try frames.appendImmediately(image, with: .frame(frame)) {
+            let pts: CMTime = longSample && frame == 46 ? .frame(45) + .ticks(1700) : .frame(frame)
+            if frame < 90, try frames.appendImmediately(image, with: pts) {
                 frame += variableRate && !frame.isMultiple(of: 3) ? 2 : 1
+                if longSample && frame == 47 { frame = 49 }
                 if frame == 90 { frames.finish() }
             }
             if packet < 90 {
@@ -382,6 +384,16 @@ extension FilmTests {
             #expect(green[1] > green[0])
             #expect(blue[2] > blue[1])
         }
+    }
+
+    @Test func longerSampleSpansArtificialDecoderBoundary() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = try await fixture(in: root, longSample: true)
+        let clip = try await SourceClip(source)
+        let segment = try await ExposureReader.read(42..<48, clip: clip, start: .zero)
+        #expect(segment.count == 6)
     }
 
     @Test func variableFrameIntervalsMatchAcrossDecoderRestarts() async throws {

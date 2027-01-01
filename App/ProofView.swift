@@ -322,13 +322,24 @@ struct ProofView: View {
                     ForEach(Array(panels.enumerated()), id: \.offset) { slot, rect in
                         Color.clear.contentShape(Rectangle())
                             .frame(width: scale * rect.width, height: scale * rect.height)
+                            .overlay(alignment: .topLeading) {
+                                if edit.locks.contains(slot) && !room.playing {
+                                    Image(systemName: "lock.fill")
+                                        .font(.caption).foregroundStyle(Darkroom.amber)
+                                        .padding(7).background(.black.opacity(0.68), in: Circle())
+                                        .padding(.leading, 8).padding(.top, rect.minY == 0 ? 42 : 8)
+                                        .allowsHitTesting(false).accessibilityHidden(true)
+                                }
+                            }
                             .position(x: scale * rect.midX, y: scale * rect.midY)
                             .accessibilityElement()
                             .accessibilityLabel("第 \(slot + 1) 格，导入第 \(edit.indices[slot] + 1) 张")
-                            .accessibilityHint("调整取景、换同组底片或选关键帧")
+                            .accessibilityValue(edit.locks.contains(slot) ? "已锁定" : "")
+                            .accessibilityHint("换照片、锁定、取景或调帧")
+                            .accessibilityAction(named: edit.locks.contains(slot) ? "解锁" : "锁定") { room.toggleLock(slot) }
                             .accessibilityAddTraits(.isButton)
                             .accessibilityAction { selectPanel(slot) }
-                            .accessibilityAction(named: "换同组底片") { room.replace(slot) }
+                            .accessibilityAction(named: "换推荐照片") { room.replace(slot) }
                             .accessibilityAction(named: "微调关键帧") { room.adjusting = slot }
                     }
                 }
@@ -410,7 +421,7 @@ struct ProofView: View {
         VStack(spacing: 8) {
             if needsHint && room.live != nil && !room.saved && !room.pending && !room.playing
                 && room.queued.isEmpty && !type.isAccessibilitySize {
-                Text("横滑换母版  ·  轻点一格调整  ·  长按播放")
+                Text("轻点画面换片或锁定 · 长按播放")
                     .font(.footnote.weight(.medium))
                     .printCaption().allowsHitTesting(false)
             }
@@ -430,6 +441,9 @@ struct ProofView: View {
             } else if room.busy && room.retrying {
                 Text("正在分段重试，保留原画质与声音设置")
                     .font(.callout).multilineTextAlignment(.center)
+            }
+            if !room.pending && room.failure == nil {
+                remixTools
             }
             if singleRow {
                 HStack(spacing: 8) {
@@ -499,6 +513,35 @@ struct ProofView: View {
         }
     }
 
+    @ViewBuilder private var remixTools: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) { remixActions }
+            VStack(spacing: 4) { remixActions }
+        }
+        .buttonStyle(.plain).font(.subheadline.weight(.medium))
+        .disabled(!interactive || room.busy || room.planning || room.recordingPin)
+    }
+
+    @ViewBuilder private var remixActions: some View {
+        let locked = edit.locks.count
+        Button { room.remix() } label: {
+            HStack(spacing: 6) {
+                Image(systemName: locked > 0 ? "lock.fill" : "shuffle")
+                Text(room.comparing ? "正在评片" : locked > 0 ? "锁 \(locked) 格 · 重搭" :
+                        edit.layout == .best ? "换一张" : room.count == edit.indices.count ? "换顺序" : "换一组")
+            }
+            .padding(.horizontal, 15).frame(minHeight: 44).filmGlass()
+        }
+        .accessibilityIdentifier("proof.remix")
+        .accessibilityHint("保留锁定的画面，重新搭配其他照片，可撤销")
+        Button { room.addPhotos() } label: {
+            Label(room.count < 30 ? "加照片" : "已满 30 张", systemImage: "plus")
+                .padding(.horizontal, 14).frame(minHeight: 44).filmGlass()
+        }
+        .disabled(!room.canAdd).accessibilityIdentifier("proof.add")
+        .accessibilityHint("在副本中增加照片，原草稿会保留")
+    }
+
     private var editingTools: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
@@ -532,7 +575,10 @@ struct ProofView: View {
                 ForEach(edit.indices.indices, id: \.self) { i in
                     Button("调整第 \(i + 1) 格") { selectPanel(i) }
                 }
-                if edit.layout == .triptych, let options = room.direction?.triptychOptions, options.count > 1 {
+                Button("智能优化搭配", systemImage: "wand.and.stars") { room.remix(onlyIfBetter: true) }
+                    .disabled(room.busy || edit.locks.count == edit.indices.count)
+                if edit.layout == .triptych, let options = room.direction?.triptychOptions.filter({ edit.accepts($0) }),
+                   options.contains(where: { $0 != edit.indices }) {
                     Section("整套换片，可撤销") {
                         ForEach(options.indices, id: \.self) { i in
                             let indices = options[i]
@@ -551,10 +597,10 @@ struct ProofView: View {
                     if compact, room.draft?.session.undoKind == nil {
                         Image(systemName: "film")
                     }
-                    Text("调整")
+                    Text("换片")
                 }.adjustmentTarget(compact)
             }
-            .accessibilityLabel("取景、调帧与换片")
+            .accessibilityLabel("换片、取景与调帧")
             .disabled(!canEditPanels)
             if let undo = room.draft?.session.undoKind {
                 Rectangle().fill(.primary.opacity(0.35)).frame(width: 1, height: 18)
@@ -693,6 +739,7 @@ extension PrintSession.UndoKind {
     var title: String {
         switch self {
         case .replacement: "撤销上次换格"
+        case .lock: "撤销上次锁定调整"
         case .mood: "撤销上次氛围调整"
         case .frame: "撤销上次调帧"
         case .crop: "撤销上次取景"

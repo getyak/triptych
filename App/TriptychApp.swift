@@ -1,7 +1,6 @@
 import AppIntents
 import AppIntentsKit
 import DesignSystem
-import ImageIO
 import MediaEngine
 import SwiftUI
 
@@ -47,8 +46,8 @@ struct DarkroomView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
             room.suspend()
         }
-        .sheet(isPresented: $room.picker, onDismiss: room.pickerDismissed) {
-            LiveImportPicker(completion: room.picked).preferredColorScheme(.dark).roomPrivacy()
+        .sheet(item: $room.importRequest, onDismiss: room.pickerDismissed) { request in
+            LiveImportPicker(request: request, completion: room.picked).preferredColorScheme(.dark).roomPrivacy()
         }
         .alert("液态暗房", isPresented: Binding(get: { room.alert != nil }, set: { if !$0 { room.alert = nil } })) {
             if room.offerSettings, let url = URL(string: UIApplication.openSettingsURLString) {
@@ -59,6 +58,7 @@ struct DarkroomView: View {
         .confirmationDialog("这组显影", isPresented: $ending, titleVisibility: .visible) {
             if !room.pending {
                 Button("保留草稿，另选实况") { room.chooseNext() }
+                Button("保留草稿，用今天的实况") { room.chooseNext(.today) }
             }
             Button("移除本地草稿", role: .destructive) { room.finish() }
             Button("继续编辑", role: .cancel) {}
@@ -102,114 +102,6 @@ struct PrintMark: Shape {
                                           width: rect.width, height: h), cornerSize: CGSize(width: 1.2, height: 1.2))
         }
         return path
-    }
-}
-
-private struct StartView: View {
-    @Bindable var room: Room
-    @Environment(\.dynamicTypeSize) private var size
-    @Environment(\.accessibilityReduceTransparency) private var opaque
-
-    var body: some View {
-        GeometryReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    HStack(alignment: .firstTextBaseline) {
-                        Text("Triptych").font(.system(.largeTitle, design: .serif, weight: .medium)).tracking(-1.1)
-                        Spacer()
-                        Text("液态暗房").font(.subheadline.weight(.medium)).foregroundStyle(Darkroom.paper.opacity(0.82))
-                    }.padding(.horizontal, 22).padding(.vertical, 14)
-                    Spacer(minLength: 6)
-                    SampleStrip()
-                        .frame(height: max(252, min(proxy.size.height - 294, proxy.size.width * 1.36)))
-                    Spacer(minLength: 18)
-                    VStack(spacing: 7) {
-                        Text("选 3–30 张实况，洗成一张会动的三联。")
-                            .font(.subheadline).foregroundStyle(Darkroom.paper.opacity(0.82))
-                            .padding(.bottom, 9)
-                        Button { room.picker = true } label: {
-                            Label("从相册选择", systemImage: "livephoto")
-                                .font(.headline).foregroundStyle(.black)
-                                .frame(maxWidth: .infinity, minHeight: 40)
-                        }
-                        .buttonStyle(.glassProminent)
-                        .tint(opaque ? Darkroom.paper : Darkroom.amber)
-                        .controlSize(.large)
-                        .accessibilityIdentifier("start.picker")
-                        Button { room.today() } label: {
-                            Text("用今天的照片").font(.callout.weight(.medium)).frame(minHeight: 44)
-                        }.accessibilityHint("读取已允许访问的最近三十张今日实况")
-                        if !room.queued.isEmpty { QueueMenu(room: room) }
-                    }.multilineTextAlignment(.center).padding(.horizontal, 23).padding(.bottom, 8)
-                }
-                .frame(minHeight: proxy.size.height)
-            }.scrollBounceBehavior(.basedOnSize)
-        }
-    }
-}
-
-/// Bundle artwork is explicitly separate from the user's library and never enters a job.
-private struct SampleStrip: View {
-    @State private var frames: [CGImage]?
-
-    var body: some View {
-        GeometryReader { proxy in
-            if let frames {
-                let height = max(0, (proxy.size.height - 6) / 3)
-                VStack(spacing: 3) {
-                    ForEach(frames.indices, id: \.self) { row in
-                        Image(decorative: frames[row], scale: 1)
-                            .resizable()
-                            .scaledToFill()
-                            // Keep the portrait's eyes visible on short displays.
-                            .frame(width: proxy.size.width, height: height,
-                                   alignment: row == 1 ? .top : .center)
-                            .clipped()
-                    }
-                }
-                .overlay(alignment: .bottomLeading) {
-                    Text("样片  /  01–03").font(.caption2.monospaced().weight(.medium))
-                        .padding(.vertical, 4).padding(.horizontal, 8)
-                        .background(.black.opacity(0.65), in: Capsule()).padding(12)
-                }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("三联样片。驶过海岸的电车、海风里的回眸、日落时的冲浪者。")
-            } else {
-                LinearGradient(colors: [Darkroom.amber.opacity(0.16), Darkroom.canvas],
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
-                    .overlay { PrintMark().fill(Darkroom.amber).frame(width: 36, height: 56) }
-                    .accessibilityHidden(true)
-            }
-        }
-        .task {
-            guard frames == nil, let samples = await Self.decode(), !Task.isCancelled else { return }
-            frames = samples
-        }
-    }
-
-    /// Coast.jpg is a loose 2 × 3 contact sheet. Decode once, then crop in source
-    /// pixels so fill scaling can never expose the frames in the right column.
-    @concurrent
-    private static func decode() async -> [CGImage]? {
-        guard !Task.isCancelled,
-              let url = Bundle.main.url(forResource: "Coast", withExtension: "jpg"),
-              let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let sheet = CGImageSourceCreateImageAtIndex(source, 0, [
-                  kCGImageSourceShouldCache: true,
-                  kCGImageSourceShouldCacheImmediately: true
-              ] as CFDictionary),
-              sheet.width >= 4, sheet.height >= 6 else { return nil }
-
-        var frames: [CGImage] = []
-        for row in 0..<3 {
-            // Round inwards where the 1,024-pixel height crosses a row boundary.
-            let top = (row * sheet.height + 2) / 3
-            let bottom = ((row + 1) * sheet.height) / 3
-            let rect = CGRect(x: 0, y: top, width: sheet.width / 2 - 1, height: bottom - top)
-            guard !Task.isCancelled, let frame = sheet.cropping(to: rect) else { return nil }
-            frames.append(frame)
-        }
-        return frames
     }
 }
 

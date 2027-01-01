@@ -2,97 +2,105 @@
 import MediaEngine
 import SwiftUI
 
-/// Shared between the two processes. Only a committed manifest reaches success.
-/// A late cancel after the commit always reports the actual successful transfer.
+/// Picker and share use the same import transaction. A late cancellation
+/// cannot turn a successful commit back into a failed attempt.
 public struct IntakeProgress: View {
     private let fromShare: Bool
+    private let layout: PrintLayout
     private let completion: @MainActor (Result<UUID, Error>?) -> Void
-    @State private var selection: IntakeSelection<NSItemProvider>
-    @State private var choosing = false
+    @State private var selection: [NSItemProvider]
+    @State private var supplement: IntakeSupplement<NSItemProvider>?
+    @State private var pickerLimit: Int?
     @State private var work: Task<Void, Never>?
-    @State private var received = 0
+    @State private var checked = 0
     @State private var failure: IntakeError?
-    @State private var committed: UUID?
-    private var accepted: Bool { committed != nil }
+    @State private var committed: IntakeReport?
     @State private var finished = false
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
 
-    public init(providers: [NSItemProvider], fromShare: Bool,
+    public init(providers: [NSItemProvider], fromShare: Bool, layout: PrintLayout = .triptych,
                 completion: @escaping @MainActor (Result<UUID, Error>?) -> Void) {
-        _selection = State(initialValue: IntakeSelection(providers))
-        // A share can contain only stills. Present recovery on the first frame,
-        // before starting a transfer. Cancelling the picker leaves this intact.
-        _failure = State(initialValue: fromShare ? ImportStore.shareIssue(providers: providers) : nil)
+        _selection = State(initialValue: providers)
+        _failure = State(initialValue: ImportStore.shareIssue(providers: providers))
         self.fromShare = fromShare
+        self.layout = layout
         self.completion = completion
     }
 
     public var body: some View {
         ZStack {
             Darkroom.canvas.ignoresSafeArea()
-            if choosing {
-                SystemPicker { providers in
-                    guard choosing, !finished else { return }
-                    choosing = false
-                    // Cancel keeps the failure visible. A new selection replaces
-                    // the entire failed batch, never appending the shared stills.
+            if let pickerLimit {
+                SystemPicker(limit: pickerLimit) { providers in
+                    guard self.pickerLimit != nil, !finished else { return }
+                    self.pickerLimit = nil
                     guard !providers.isEmpty else { return }
-                    start(replacing: IntakeSelection(providers))
+                    if pickerLimit < Journey.size.upperBound {
+                        guard let combined = supplement?.adding(providers) else { return }
+                        start(combined)
+                    } else {
+                        start(providers)
+                    }
                 }
             } else {
                 status
             }
         }
         .preferredColorScheme(.dark)
-        .onAppear { if failure == nil { start() } }
+        .onAppear { if failure == nil, supplement == nil { start(selection) } }
         .onDisappear { work?.cancel() }
-    }
-
-    private var needsLiveSelection: Bool {
-        switch failure {
-        case .sharedStills, .sharedMissingMotion: true
-        default: false
-        }
     }
 
     private var status: some View {
         GeometryReader { space in
             ScrollView {
-                VStack(spacing: 20) {
-                    Image(systemName: accepted ? "checkmark.circle" :
-                          (failure == nil || needsLiveSelection ? "livephoto" : "livephoto.slash"))
-                        .font(.largeTitle.weight(.light))
-                        .foregroundStyle(Darkroom.amber)
+                VStack(spacing: 18) {
+                    Image(systemName: committed == nil ? "livephoto" : "checkmark.circle")
+                        .font(.largeTitle.weight(.light)).foregroundStyle(Darkroom.amber)
                         .accessibilityHidden(true)
                     Text("Triptych").font(Darkroom.title)
-                    if let failure {
-                        recovery(for: failure)
-                    } else if let committed {
-                        Text("已接收 \(received) 张实况照片").font(.headline)
-                        if fromShare {
-                            Text("打开 Triptych 开始显影").foregroundStyle(.secondary)
-                            primary("完成") { finish(.success(committed)) }
+                    if let committed {
+                        Text("已接收 \(committed.count) 张实况照片").font(.headline)
+                        if committed.skipped > 0 {
+                            Text("已跳过 \(committed.skipped) 张不完整、过短或重复的照片。")
+                        }
+                        if fromShare { Text("打开 Triptych 开始显影").foregroundStyle(.secondary) }
+                        if fromShare || voiceOver {
+                            primary("完成") { finish(.success(committed.id)) }
                         }
                     } else {
-                        Text("正在接收  \(received) / \(selection.count)")
-                            .monospacedDigit().font(.headline)
-                        ProgressView(value: Double(received), total: Double(max(1, selection.count)))
-                            .tint(Darkroom.amber)
-                            .accessibilityLabel("已核验的实况照片")
-                        Text("原片保留在「照片」中").font(.callout).foregroundStyle(.secondary)
-                    }
-                    if !accepted {
+                        if let supplement {
+                            let needed = Journey.size.lowerBound - supplement.count
+                            Text("已选好 \(supplement.count) 张，还差 \(needed) 张实况").font(.headline)
+                            Text("这几张会保留在本次选择里。补选后一起检查，重复的只算一张。")
+                                .font(.callout).foregroundStyle(.secondary)
+                            primary("再选 \(needed) 张实况") { pickerLimit = supplement.capacity }
+                            Button("重新选择全部") { pickerLimit = Journey.size.upperBound }
+                        } else if let failure {
+                            Text(failure.localizedDescription).font(.headline)
+                            if failure == .storage {
+                                primary("重试") { start(selection) }
+                            } else {
+                                Text("请选 3–30 张不同的实况照片，每张动态画面至少 1.8 秒。")
+                                    .font(.callout).foregroundStyle(.secondary)
+                                primary("重新选择实况") { pickerLimit = Journey.size.upperBound }
+                                if failure == .unavailable {
+                                    Button("重试") { start(selection) }
+                                }
+                            }
+                        } else {
+                            Text("正在检查  \(checked) / \(selection.count)").monospacedDigit().font(.headline)
+                            ProgressView(value: Double(checked), total: Double(max(1, selection.count)))
+                                .tint(Darkroom.amber).accessibilityLabel("已检查的照片")
+                            Text("自动跳过不完整的实况，原片不变").font(.callout).foregroundStyle(.secondary)
+                        }
                         Button("取消") {
                             if let work { work.cancel() }
                             else { finish(nil) }
                         }
-                        .buttonStyle(.glass)
-                    }
-                    if needsLiveSelection {
-                        Text("下次也可以在 Triptych 首页直接选实况。")
-                            .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
+                .buttonStyle(.glass)
                 .controlSize(.large)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 360)
@@ -103,101 +111,38 @@ public struct IntakeProgress: View {
         }
     }
 
-    @ViewBuilder
-    private func recovery(for issue: IntakeError) -> some View {
-        if let problem = selection.problem(for: issue) {
-            let number = problem.position == problem.originalPosition
-                ? "第 \(problem.position) 张"
-                : "当前第 \(problem.position) 张（原选第 \(problem.originalPosition) 张）"
-            if case .shortVideo = issue {
-                Text("\(number)实况的动态画面不足 1.8 秒。")
-            } else {
-                Text("读不到\(number)实况的动态画面。")
-            }
-            if problem.canSkip {
-                Text("跳过后将重新检查其余 \(selection.count - 1) 张，原片不变。")
-                    .font(.callout).foregroundStyle(.secondary)
-                primary("跳过第 \(problem.position) 张，继续显影") {
-                    guard failure == issue, let remaining = selection.skipping(problem) else { return }
-                    start(replacing: remaining)
-                }
-                Button("重新选择全部") { reselect(issue) }.buttonStyle(.glass)
-            } else {
-                Text("至少需要 3 张完整实况，请换掉这张再试。")
-                    .font(.callout).foregroundStyle(.secondary)
-                primary("重新选择全部") { reselect(issue) }
-            }
-        } else {
-            otherRecovery(for: issue)
-        }
-    }
-
-    @ViewBuilder
-    private func otherRecovery(for issue: IntakeError) -> some View {
-        if needsLiveSelection {
-            VStack(spacing: 10) {
-                Text(issue.localizedDescription)
-                    .font(.headline)
-                    .accessibilityAddTraits(.isHeader)
-                Text("这组还没导入。请在这里重新选 3 至 30 张实况照片，无需开放整个相册。")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
-            .fixedSize(horizontal: false, vertical: true)
-        } else if fromShare && issue == .stillOnly {
-            Text("iOS 没有传来实况的动态部分。这组还没导入，请重新选择 3–30 张实况照片。")
-        } else if fromShare && issue == .incomplete {
-            Text("这组实况缺少完整的照片或动态画面，请重新选择 3–30 张实况照片。")
-        } else {
-            Text(issue.localizedDescription)
-        }
-        if !fromShare {
-            primary("重新选择") { reselect(issue) }
-        } else if issue == .storage {
-            primary("重试") { start() }
-        } else {
-            primary("重新选择实况") { reselect(issue) }
-                .accessibilityHint("只会接收这次选择的实况照片")
-            if issue == .unavailable {
-                Button("重试") { start() }.buttonStyle(.glass)
-            }
-        }
-    }
-
     private func primary(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title).font(.headline).foregroundStyle(.black)
-                .frame(maxWidth: .infinity, minHeight: 40)
+                .frame(maxWidth: .infinity, minHeight: 44)
         }
         .buttonStyle(.glassProminent)
         .tint(Darkroom.amber)
     }
 
-    private func reselect(_ issue: IntakeError) {
-        guard work == nil, !finished, !accepted, failure == issue else { return }
-        if fromShare { choosing = true }
-        else { finish(.failure(issue)) }
-    }
-
-    private func start(replacing replacement: IntakeSelection<NSItemProvider>? = nil) {
-        guard work == nil, !choosing, !accepted, !finished else { return }
-        let batch = (replacement ?? selection).items
-        if let replacement { selection = replacement }
-        received = 0
+    private func start(_ batch: [NSItemProvider]) {
+        guard work == nil, pickerLimit == nil, committed == nil, !finished else { return }
+        selection = batch
+        supplement = nil
+        checked = 0
         failure = nil
         work = Task {
             defer { work = nil }
             do {
-                let id = try await ImportStore.enqueue(providers: batch) { received = $0 }
-                committed = id
-                if fromShare {
+                let report = try await ImportStore.enqueue(providers: batch, layout: layout) { checked = $0 }
+                committed = report
+                if fromShare || report.skipped > 0 {
                     if voiceOver { return }
-                    try? await Task.sleep(for: .seconds(1.8))
+                    try? await Task.sleep(for: .seconds(fromShare ? 1.8 : 1.2))
                 }
-                finish(.success(id))
+                finish(.success(report.id))
             } catch is CancellationError {
                 finish(nil)
+            } catch let shortage as IntakeShortfall {
+                supplement = IntakeSupplement(batch, shortage: shortage)
+                if supplement == nil { failure = .unavailable }
             } catch {
-                failure = error as? IntakeError ?? .unavailable
+                failure = error as? IntakeError ?? .storage
             }
         }
     }

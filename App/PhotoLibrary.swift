@@ -60,35 +60,51 @@ actor PhotoLibrary {
         return try await photo { complete in
             manager.requestLivePhoto(for: asset, targetSize: PHImageManagerMaximumSize,
                                      contentMode: .aspectFit, options: options) { live, info in
+                let needsDownload = live == nil && info?[PHImageResultIsInCloudKey] as? Bool == true
                 complete(live, info?[PHImageResultIsDegradedKey] as? Bool == true,
-                         info?[PHImageErrorKey] != nil || info?[PHImageCancelledKey] as? Bool == true)
+                         needsDownload || info?[PHImageErrorKey] != nil || info?[PHImageCancelledKey] as? Bool == true)
             }
         } cancel: { manager.cancelImageRequest($0) }
     }
 
-    private var todayAssets: PHFetchResult<PHAsset>?
+    private var candidates: PHFetchResult<PHAsset>?
 
-    private func loadToday(_ index: Int) async throws -> PHLivePhoto {
-        guard let assets = todayAssets, index < assets.count else { throw PhotoIssue.loading }
+    private func loadCandidate(_ index: Int) async throws -> PHLivePhoto {
+        guard let assets = candidates, index < assets.count else { throw PhotoIssue.loading }
         return try await current(assets.object(at: assets.count - index - 1))
     }
 
-    func today(into inbox: ImportStore) async throws -> UUID {
+    /// Each quick import owns a separate PhotoLibrary actor for the request.
+    /// Freeze the range before permission UI and never broaden it on failure.
+    func quickImport(_ scope: QuickScope, layout: PrintLayout,
+                     progress: @escaping @MainActor @Sendable (Int, Int) -> Void) async throws -> IntakeReport {
+        let interval = scope.interval(at: Date(), calendar: .current)
+        var filters = [NSPredicate(format: "(mediaSubtypes & %d) != 0", PHAssetMediaSubtype.photoLive.rawValue)]
+        if scope == .favorites {
+            filters.append(NSPredicate(format: "favorite == YES"))
+        } else if let interval {
+            filters.append(NSPredicate(format: "creationDate >= %@ AND creationDate < %@",
+                                       interval.start as NSDate, interval.end as NSDate))
+        } else { throw PhotoIssue.loading }
+        try Task.checkCancellation()
         let permission = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+        try Task.checkCancellation()
         guard permission == .authorized || permission == .limited else { throw PhotoIssue.denied }
-        let day = Calendar.current.dateInterval(of: .day, for: Date())
-        guard let day else { throw PhotoIssue.loading }
         let options = PHFetchOptions()
-        options.predicate = NSPredicate(format: "creationDate >= %@ AND creationDate < %@ AND (mediaSubtypes & %d) != 0",
-                                        day.start as NSDate, day.end as NSDate, PHAssetMediaSubtype.photoLive.rawValue)
+        options.predicate = NSCompoundPredicate(andPredicateWithSubpredicates: filters)
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        options.includeHiddenAssets = false
         options.fetchLimit = Journey.size.upperBound
         let assets = PHAsset.fetchAssets(with: .image, options: options)
-        guard Journey.size.contains(assets.count) else { throw PhotoIssue.insufficient(assets.count) }
-        todayAssets = assets
-        defer { todayAssets = nil }
-        return try await inbox.enqueue(count: assets.count) { [self] index in
-            try await loadToday(index)
+        let count = assets.count
+        guard Journey.size.contains(count) else { throw PhotoIssue.insufficient(count) }
+        candidates = assets
+        defer { candidates = nil }
+        await progress(0, count)
+        return try await ImportStore().enqueue(count: count, layout: layout, progress: { progress($0, count) }) {
+            [self] index in
+            do { return try await loadCandidate(index) }
+            catch is PhotoIssue { throw IntakeError.unavailable }
         }
     }
 

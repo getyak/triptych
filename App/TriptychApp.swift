@@ -47,7 +47,7 @@ struct DarkroomView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
             room.suspend()
         }
-        .sheet(isPresented: $room.picker) {
+        .sheet(isPresented: $room.picker, onDismiss: room.pickerDismissed) {
             LiveImportPicker(completion: room.picked).preferredColorScheme(.dark).roomPrivacy()
         }
         .alert("液态暗房", isPresented: Binding(get: { room.alert != nil }, set: { if !$0 { room.alert = nil } })) {
@@ -56,10 +56,15 @@ struct DarkroomView: View {
             }
             Button("好", role: .cancel) {}
         } message: { Text(room.alert ?? "") }
-        .confirmationDialog("结束这组显影？", isPresented: $ending, titleVisibility: .visible) {
+        .confirmationDialog("这组显影", isPresented: $ending, titleVisibility: .visible) {
+            if !room.pending {
+                Button("保留草稿，另选实况") { room.chooseNext() }
+            }
             Button("移除本地草稿", role: .destructive) { room.finish() }
             Button("继续编辑", role: .cancel) {}
-        } message: { Text("未保存的调整会一并移除。相册里的原片和已存作品都会保留。") }
+        } message: {
+            Text("移除草稿会丢失未保存的调整。相册里的原片和已存作品都会保留。")
+        }
     }
 
     private var processing: some View {
@@ -239,18 +244,29 @@ struct QueueMenu: View {
     let room: Room
     var compact = false
     var body: some View {
-        Menu {
-            ForEach(Array(room.queued.enumerated().reversed()), id: \.element) { index, id in
-                Button(index == room.queued.count - 1 ? "第 \(index + 1) 组 · 最近导入" : "第 \(index + 1) 组") {
-                    room.finish(switchingTo: id)
-                }
+        if let previous = room.previousRoll, room.queued == [previous] {
+            Button {
+                room.finish(switchingTo: previous)
+            } label: {
+                Label("回到上一组", systemImage: "arrow.uturn.backward")
+                    .font(.subheadline.weight(.medium)).frame(minHeight: 44)
             }
-        } label: {
-            Label(compact ? "切换旅程 · \(room.queued.count)" : "保留草稿，切换旅程（\(room.queued.count)）",
-                  systemImage: "tray.full")
-                .font(.subheadline.weight(.medium)).frame(minHeight: 44)
+            .buttonStyle(.glass)
+            .accessibilityHint("保留当前草稿，回到刚才的旅程")
+        } else {
+            Menu {
+                ForEach(Array(room.queued.enumerated().reversed()), id: \.element) { index, id in
+                    Button(id == room.previousRoll ? "第 \(index + 1) 组 · 上一组" : "第 \(index + 1) 组") {
+                        room.finish(switchingTo: id)
+                    }
+                }
+            } label: {
+                Label(compact ? "切换旅程 · \(room.queued.count)" : "保留草稿，切换旅程（\(room.queued.count)）",
+                      systemImage: "tray.full")
+                    .font(.subheadline.weight(.medium)).frame(minHeight: 44)
+            }
+            .buttonStyle(.glass)
+            .accessibilityLabel("保留草稿，切换旅程，另有 \(room.queued.count) 组")
         }
-        .buttonStyle(.glass)
-        .accessibilityLabel("保留草稿，切换旅程，另有 \(room.queued.count) 组")
     }
 }

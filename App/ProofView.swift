@@ -66,7 +66,7 @@ struct ProofView: View {
         room.saved && (justSaved || voiceOver || switchControl || type.isAccessibilitySize)
     }
     private var canHide: Bool {
-        interactive && !voiceOver && !switchControl && !type.isAccessibilitySize && !receipt && !sharing && !ending && !choosingLayout
+        interactive && !voiceOver && !switchControl && !type.isAccessibilitySize && !receipt && !sharing && !ending && !choosingLayout && !room.picker
             && !room.playing && room.adjusting == nil && !touching && !pressing && !railActive && room.failure == nil
             && room.live != nil && room.queued.isEmpty && room.draft?.session.canUndo != true && phase == .active
     }
@@ -190,7 +190,8 @@ struct ProofView: View {
             HStack(spacing: 8) {
                 HStack(spacing: 0) {
                     Button { ending = true } label: { Image(systemName: "xmark").target() }
-                        .accessibilityLabel("结束这组")
+                        .accessibilityLabel("管理这组显影")
+                        .accessibilityHint(room.pending ? "移除本地草稿或继续编辑" : "保留草稿另选实况，或移除本地草稿")
                         .disabled(room.saving || room.closing)
                     if room.live != nil {
                         Button {

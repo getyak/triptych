@@ -6,18 +6,19 @@ import SwiftUI
 /// A late cancel after the commit always reports the actual successful transfer.
 public struct IntakeProgress: View {
     private let fromShare: Bool
-    private let completion: @MainActor (Result<Void, Error>?) -> Void
+    private let completion: @MainActor (Result<UUID, Error>?) -> Void
     @State private var selection: IntakeSelection<NSItemProvider>
     @State private var choosing = false
     @State private var work: Task<Void, Never>?
     @State private var received = 0
     @State private var failure: IntakeError?
-    @State private var accepted = false
+    @State private var committed: UUID?
+    private var accepted: Bool { committed != nil }
     @State private var finished = false
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
 
     public init(providers: [NSItemProvider], fromShare: Bool,
-                completion: @escaping @MainActor (Result<Void, Error>?) -> Void) {
+                completion: @escaping @MainActor (Result<UUID, Error>?) -> Void) {
         _selection = State(initialValue: IntakeSelection(providers))
         // A share can contain only stills. Present recovery on the first frame,
         // before starting a transfer. Cancelling the picker leaves this intact.
@@ -66,11 +67,11 @@ public struct IntakeProgress: View {
                     Text("Triptych").font(Darkroom.title)
                     if let failure {
                         recovery(for: failure)
-                    } else if accepted {
+                    } else if let committed {
                         Text("已接收 \(received) 张实况照片").font(.headline)
                         if fromShare {
                             Text("打开 Triptych 开始显影").foregroundStyle(.secondary)
-                            primary("完成") { finish(.success(())) }
+                            primary("完成") { finish(.success(committed)) }
                         }
                     } else {
                         Text("正在接收  \(received) / \(selection.count)")
@@ -186,13 +187,13 @@ public struct IntakeProgress: View {
         work = Task {
             defer { work = nil }
             do {
-                try await ImportStore.enqueue(providers: batch) { received = $0 }
-                accepted = true
+                let id = try await ImportStore.enqueue(providers: batch) { received = $0 }
+                committed = id
                 if fromShare {
                     if voiceOver { return }
                     try? await Task.sleep(for: .seconds(1.8))
                 }
-                finish(.success(()))
+                finish(.success(id))
             } catch is CancellationError {
                 finish(nil)
             } catch {
@@ -201,7 +202,7 @@ public struct IntakeProgress: View {
         }
     }
 
-    private func finish(_ result: Result<Void, Error>?) {
+    private func finish(_ result: Result<UUID, Error>?) {
         guard !finished else { return }
         finished = true
         completion(result)

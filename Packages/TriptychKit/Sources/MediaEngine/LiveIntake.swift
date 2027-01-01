@@ -22,8 +22,9 @@ extension ImportStore {
     /// The picker and share host retain ownership of provider objects. Never use
     /// their asset identifiers to fetch other items or ask for broader access.
     @MainActor
+    @discardableResult
     public static func enqueue(providers: [NSItemProvider],
-                               progress: @escaping @MainActor (Int) -> Void) async throws {
+                               progress: @escaping @MainActor (Int) -> Void) async throws -> UUID {
         try await ImportStore().ingest(count: providers.count, progress: progress) { index in
             let provider = providers[index]
             switch representation(of: provider) {
@@ -50,12 +51,13 @@ extension ImportStore {
         }
     }
 
-    public func enqueue(count: Int, load: @Sendable (Int) async throws -> PHLivePhoto) async throws {
+    @discardableResult
+    public func enqueue(count: Int, load: @Sendable (Int) async throws -> PHLivePhoto) async throws -> UUID {
         try await ingest(count: count, progress: { _ in }) { try await load($0) }
     }
 
     private func ingest(count: Int, progress: @MainActor (Int) -> Void,
-                        load: @MainActor (Int) async throws -> PHLivePhoto) async throws {
+                        load: @MainActor (Int) async throws -> PHLivePhoto) async throws -> UUID {
         guard Journey.size.contains(count) else { throw IntakeError.count(count) }
         let folder = try begin()
         do {
@@ -69,7 +71,7 @@ extension ImportStore {
                 frames.append(frame)
                 await progress(frames.count)
             }
-            try commit(folder, frames: frames)
+            return try commit(folder, frames: frames)
         } catch {
             try? abandon(folder)
             if Task.isCancelled { throw CancellationError() }

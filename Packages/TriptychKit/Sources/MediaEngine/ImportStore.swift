@@ -104,14 +104,18 @@ public actor ImportStore {
         return folder
     }
 
-    func commit(_ folder: URL, frames: [IntakeFrame]) throws {
+    @discardableResult
+    func commit(_ folder: URL, frames: [IntakeFrame]) throws -> UUID {
+        guard let id = UUID(uuidString: folder.lastPathComponent), id.uuidString == folder.lastPathComponent
+        else { throw IntakeError.storage }
         let (_, sizes) = try Self.verify(frames, in: folder)
         let data = try JSONEncoder().encode(Manifest(version: 1, frames: frames, sizes: sizes))
         let db = try ImportLedger(directory: directory())
         try Task.checkCancellation()
         try db.change("""
             UPDATE rolls SET manifest=?, state='queued' WHERE id=? AND state='staging'
-            """, [String(decoding: data, as: UTF8.self), folder.lastPathComponent])
+            """, [String(decoding: data, as: UTF8.self), id.uuidString])
+        return id
     }
 
     func abandon(_ folder: URL) throws {
@@ -138,6 +142,8 @@ public actor ImportStore {
             }
     }
 
+    /// Resume the previous editor before picking up older saved drafts.
+    /// With no interrupted claim, retain the normal FIFO intake order.
     @available(iOSApplicationExtension, unavailable)
     public func claim() throws -> ImportedRoll? {
         try claim(matching: nil)
@@ -161,9 +167,13 @@ public actor ImportStore {
             UPDATE rolls SET state='claimed', owner=?, token=?
             WHERE rowid=(SELECT rowid FROM rolls
               WHERE \(Self.available) \(target == nil ? "" : "AND id=?")
-              ORDER BY rowid LIMIT 1)
+              ORDER BY (state='claimed') DESC, rowid LIMIT 1)
             RETURNING id, manifest
             """, parameters).first else { return nil }
+        return try Self.checkedRoll(row, token: token, root: root)
+    }
+
+    private static func checkedRoll(_ row: [String], token: UUID, root: URL) throws -> ImportedRoll {
         // A broken manifest remains on disk and is skipped for this launch. Never
         // silently replace, partially consume or erase a committed batch.
         guard let id = UUID(uuidString: row[0]), id.uuidString == row[0],
@@ -172,6 +182,41 @@ public actor ImportStore {
         let (pairs, sizes) = try Self.verify(manifest.frames, in: root.appending(path: id.uuidString))
         guard sizes == manifest.sizes else { throw IntakeError.incomplete }
         return ImportedRoll(id: id, pairs: pairs, token: token)
+    }
+
+    /// Keep the open draft until both the target and our current lease are
+    /// verified. A concurrent share can never become the user's selection.
+    @available(iOSApplicationExtension, unavailable)
+    public func switchRoll(from active: ImportedRoll, to target: UUID) throws -> ImportedRoll {
+        try Task.checkCancellation()
+        guard active.id != target else { throw IntakeError.lostLease }
+        let root = try directory()
+        let db = try ImportLedger(directory: root)
+        let owner = process.uuidString
+        guard let row = try db.run("SELECT id, manifest FROM rolls WHERE id=? AND \(Self.available)",
+                                   [target.uuidString, owner]).first else { throw IntakeError.lostLease }
+
+        // File checks run before taking the SQLite writer lock. Match the same
+        // immutable manifest again when publishing both changes together.
+        let replacement = try Self.checkedRoll(row, token: UUID(), root: root)
+        try Task.checkCancellation()
+        try db.run("BEGIN IMMEDIATE")
+        do {
+            try db.change("""
+                UPDATE rolls SET state='claimed', owner=?, token=?
+                WHERE id=? AND manifest=? AND \(Self.available)
+                """, [owner, replacement.token.uuidString, target.uuidString, row[1], owner])
+            try db.change("""
+                UPDATE rolls SET state='queued', owner=NULL, token=NULL
+                WHERE id=? AND state='claimed' AND owner=? AND token=?
+                """, [active.id.uuidString, owner, active.token.uuidString])
+            try Task.checkCancellation()
+            try db.run("COMMIT")
+            return replacement
+        } catch {
+            _ = try? db.run("ROLLBACK")
+            throw error
+        }
     }
 
     @available(iOSApplicationExtension, unavailable)

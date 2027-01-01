@@ -187,3 +187,69 @@ private let intake = (0..<3).map { IntakeFrame(identifier: "mock-\($0)", stillTy
         await #expect(throws: IntakeError.incomplete) { try await current.claim() }
     }
 }
+
+@Test func committedPickerRollIsSelectedEvenWhenSharesArriveAndRecoversAfterRestart() async throws {
+    try await withInbox { root in
+        let inbox = ImportStore(root: root)
+        let share = ImportStore(root: root)
+        let original = try await inbox.commit(populate(inbox), frames: intake)
+        let active = try #require(try await inbox.claim(id: original))
+        let queued = try await share.commit(populate(share), frames: intake)
+        let chosen = try await inbox.commit(populate(inbox), frames: intake)
+        let latest = try await share.commit(populate(share), frames: intake)
+        let next = try await inbox.switchRoll(from: active, to: chosen)
+        #expect(next.id == chosen)
+        #expect(try await inbox.pending() == [original, queued, latest])
+        #expect(FileManager.default.fileExists(atPath: active.pairs[0].movie.path))
+        let relaunched = ImportStore(root: root, process: UUID())
+        let resumed = try #require(try await relaunched.claim())
+        #expect(resumed.id == chosen)
+        let previous = try await relaunched.switchRoll(from: resumed, to: original)
+        #expect(previous.pairs[0].movie == active.pairs[0].movie)
+        #expect(try await relaunched.pending() == [queued, chosen, latest])
+    }
+}
+
+@Test func badOrMissingSelectionDoesNotReleaseAnOpenDraft() async throws {
+    try await withInbox { root in
+        let inbox = ImportStore(root: root)
+        let id = try await inbox.commit(populate(inbox), frames: intake)
+        let active = try #require(try await inbox.claim(id: id))
+        let next = try await populate(inbox)
+        let other = try #require(UUID(uuidString: next.lastPathComponent))
+        await #expect(throws: IntakeError.lostLease) {
+            _ = try await inbox.switchRoll(from: active, to: other)
+        }
+        _ = try await inbox.commit(next, frames: intake)
+        try Data().write(to: next.appending(path: "0.mov"))
+        await #expect(throws: IntakeError.incomplete) {
+            _ = try await inbox.switchRoll(from: active, to: other)
+        }
+        #expect(try await inbox.pending() == [other])
+        try await inbox.release(active, discard: false)
+        #expect(try await inbox.pending() == [id, other])
+    }
+}
+
+@Test func staleOrCancelledSwitchDoesNotStealChosenRoll() async throws {
+    try await withInbox { root in
+        let inbox = ImportStore(root: root)
+        let id = try await inbox.commit(populate(inbox), frames: intake)
+        let obsolete = try #require(try await inbox.claim(id: id))
+        try await inbox.release(obsolete, discard: false)
+        let active = try #require(try await inbox.claim(id: id))
+        let next = try await inbox.commit(populate(inbox), frames: intake)
+        await #expect(throws: IntakeError.lostLease) {
+            _ = try await inbox.switchRoll(from: obsolete, to: next)
+        }
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await inbox.switchRoll(from: active, to: next)
+        }
+        await #expect(throws: CancellationError.self) { _ = try await cancelled.value }
+        #expect(try await inbox.pending() == [next])
+        let switched = try await inbox.switchRoll(from: active, to: next)
+        #expect(switched.id == next)
+        #expect(try await inbox.pending() == [id])
+    }
+}

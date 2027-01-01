@@ -293,6 +293,10 @@ struct ProofView: View {
                     room.playing = true
                 } else { endPress() }
             })
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 0).updating($touching) { _, down, _ in down = true },
+                isEnabled: !type.isAccessibilitySize
+            )
             .offset(x: reduceMotion ? 0 : drag, y: entered || reduceMotion ? 0 : -26)
             .opacity(entered ? 1 : 0.25)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -310,7 +314,6 @@ struct ProofView: View {
 
     private func gesture(width: CGFloat, scale: CGFloat) -> some Gesture {
         let swipe = DragGesture(minimumDistance: 12)
-            .updating($touching) { _, down, _ in down = true }
             .onChanged { value in
                 if interactive && abs(value.translation.width) > abs(value.translation.height) {
                     drag = 0.35 * value.translation.width
@@ -347,12 +350,7 @@ struct ProofView: View {
                     .font(.footnote.weight(.medium))
                     .printCaption().allowsHitTesting(false)
             }
-            if let caption = restoreCaption, caption == room.frameNotice,
-               !room.playing, !confirmation, room.queued.isEmpty {
-                Text(caption).font(.footnote.weight(.medium)).monospacedDigit()
-                    .printCaption().allowsHitTesting(false)
-            }
-            if confirmation || !room.queued.isEmpty {
+            if visibleRestore != nil || confirmation || !room.queued.isEmpty {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 16) { proofStatus }
                     VStack(spacing: 4) { proofStatus }
@@ -399,8 +397,15 @@ struct ProofView: View {
         .padding(.horizontal, singleRow ? 10 : 16).padding(.bottom, 10)
     }
 
+    private var visibleRestore: String? {
+        !room.playing && restoreCaption == room.frameNotice ? restoreCaption : nil
+    }
+
     @ViewBuilder private var proofStatus: some View {
-        if confirmation {
+        if let caption = visibleRestore {
+            Text(caption).font(.footnote.weight(.medium)).monospacedDigit()
+                .printCaption().allowsHitTesting(false)
+        } else if confirmation {
             Label(justSaved ? "已存到照片" : "已保存的版本", systemImage: "checkmark.circle.fill")
                 .font(.subheadline.weight(.medium))
                 .printCaption()

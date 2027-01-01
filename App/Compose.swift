@@ -41,7 +41,8 @@ import MediaEngine
     }
     let basis = sources.map { i in
         let shot = shots[i]
-        return Exposure(pair: pairs[i], peak: shot.peak, protectedArea: shot.protectedArea,
+        let area = curated && locked != nil ? shot.layoutProtection : shot.protectedArea
+        return Exposure(pair: pairs[i], peak: shot.peak, protectedArea: area,
                         prefersPortrait: shot.prefersPortrait, focalArea: shot.focalArea)
     }
     let sizes = draft.keepsOriginalFraming(original) ? [] : sources.compactMap { shots[$0].uprightSize }

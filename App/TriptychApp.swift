@@ -77,6 +77,11 @@ struct DarkroomView: View {
             if let failure = room.failure {
                 Text(failure).multilineTextAlignment(.center)
                 Button("重新显影") { room.resume() }.buttonStyle(.glassProminent)
+                if !room.pending, let undo = room.draft?.session.undoKind {
+                    Button(undo.title) { room.undo() }
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("recovery.undo")
+                }
                 if !room.queued.isEmpty {
                     QueueMenu(room: room)
                 }

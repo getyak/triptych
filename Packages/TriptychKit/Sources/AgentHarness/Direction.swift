@@ -9,6 +9,11 @@ public struct Moment: Sendable {
     public let cover: Double?
     /// Upright image coordinates with a top-left origin.
     public internal(set) var protectedArea: CGRect?
+    /// Budget for the same movement margin used during the detailed pass,
+    /// before locking the arrangement across replacements and frame changes.
+    public var layoutProtection: CGRect? {
+        protectedArea.map { MotionSafety.padded($0, highRisk: true) }
+    }
     public let hasAudio: Bool
     public let score: Int
     /// Original movie display dimensions after applying the track transform.

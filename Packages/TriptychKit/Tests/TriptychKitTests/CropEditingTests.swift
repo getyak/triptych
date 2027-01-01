@@ -43,6 +43,8 @@ import MediaEngine
         session.replace(slot: 1, alternatives: [3])
         #expect(session.current.crop(slot: 1) == nil)
         #expect(session.current.peaks.isEmpty)
+        #expect(session.current.selectedTime(for: 1) == 1.3)
+        #expect(session.current.printed.selectedTime(for: 1) == nil)
         session.select(.hero)
         #expect(session.current.crop(slot: 0) == nil)
         session.select(.triptych)
@@ -92,6 +94,25 @@ import MediaEngine
         #expect(tiny.resolve(shift).visible.width == tiny.resolve(nil).visible.width)
         let reverted = large.adjust(shift, translation: .zero, magnification: 0.1)
         #expect(large.resolve(reverted).visible.width == large.resolve(nil).visible.width)
+    }
+
+    @Test func wideStoryKeepsTheProtectedLeadWithoutDeepEmptyBands() throws {
+        let pair = try LivePair(still: URL(fileURLWithPath: "/x.jpg"), movie: URL(fileURLWithPath: "/x.mov"),
+                                identifier: "wide")
+        let wide = CGSize(width: 760, height: 334)
+        let lead = Exposure(pair: pair, peak: 1.5, protectedArea: CGRect(x: 0.22, y: 0, width: 0.56, height: 1))
+        let background = Exposure(pair: pair, peak: 1.5, protectedArea: nil)
+        let plan = PrintComposition(layout: .hero, exposures: [lead, background, lead],
+                                    sizes: [wide, wide, wide], optimize: true)
+        #expect(plan.frames.count == 3)
+        #expect(plan.frames.allSatisfy { $0.width == 1080 })
+        #expect(plan.frames[0].height > 1.25 * plan.frames[1].height)
+        #expect(plan.frames[2].maxY == 1920)
+        for (i, panel) in plan.frames.enumerated() {
+            let geometry = try CropGeometry(source: wide, panel: panel, people: plan.exposures[i].protectedArea,
+                                            focus: nil, compose: true)
+            #expect(geometry.resolve(nil).image.height >= panel.height * 0.95)
+        }
     }
 
     @Test func portraitSceneryAndWideLandscapesGetDifferentGuides() throws {

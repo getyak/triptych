@@ -17,6 +17,8 @@ struct PanelEditor: View {
     @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
     @State private var timeline = false
     @State private var previewTime: Double?
+    @State private var checking: FrameChoice?
+    @State private var unreadable = false
     @State private var frames = [CGImage]()
     @State private var proxy: CGImage?
     @State private var settling: PendingCrop?
@@ -62,11 +64,27 @@ struct PanelEditor: View {
         }
         .background(Darkroom.canvas.ignoresSafeArea())
         .buttonStyle(.plain)
-        .onChange(of: phase) { _, state in
-            if state != .active { endHold(); previewTime = nil; settling = nil }
+        .task(id: checking) {
+            guard let choice = checking else { return }
+            defer { if choice == checking { checking = nil; previewTime = nil } }
+            do {
+                guard let url = room.movie(for: choice.source) else { throw PhotoIssue.invalid }
+                // Sparse motion checks cannot guarantee that this exact instant
+                // decodes. Keep the previous draft untouched on failure.
+                _ = try await Loupe.frame(url, time: choice.time, maximum: 320)
+                try Task.checkCancellation()
+                guard checking == choice, ready, room.edit == choice.edit, slot == choice.slot,
+                      timeline, phase == .active else { return }
+                room.seek(choice.time, slot: choice.slot)
+            } catch {
+                if !Task.isCancelled && checking == choice { unreadable = true }
+            }
         }
-        .onChange(of: edit) { _, _ in previewTime = nil }
-        .onChange(of: slot) { _, _ in timeline = false; previewTime = nil; settling = nil }
+        .onChange(of: phase) { _, state in
+            if state != .active { endHold(); previewTime = nil; settling = nil; checking = nil }
+        }
+        .onChange(of: edit) { _, _ in previewTime = nil; checking = nil; unreadable = false }
+        .onChange(of: slot) { _, _ in timeline = false; previewTime = nil; settling = nil; checking = nil }
         .onChange(of: room.displayedEdit) { _, _ in settling = nil }
         .onDisappear { endHold() }
         .task(id: ProxyKey(slot: slot, edit: edit, ready: ready)) {
@@ -95,6 +113,14 @@ struct PanelEditor: View {
         let edit: PrintEdit
         let geometry: CropGeometry
         let image: CGImage
+    }
+
+    private struct FrameChoice: Equatable {
+        let id = UUID()
+        let edit: PrintEdit
+        let slot: Int
+        let source: Int
+        let time: Double
     }
 
     private struct ProxyKey: Equatable {
@@ -158,6 +184,7 @@ struct PanelEditor: View {
             .accessibilityLabel("完成调整")
             .accessibilityIdentifier("panel.done")
         }
+        .disabled(checking != nil)
         .font(type.isAccessibilitySize ? .system(size: 21) : .body)
         .padding(.horizontal, 10)
     }
@@ -305,12 +332,18 @@ struct PanelEditor: View {
             Group {
                 if timeline {
                     if adjustable {
-                        FrameStrip(images: frames, time: Binding(get: { time }, set: { previewTime = $0 }),
-                                   scale: strip, commit: { value in
-                            previewTime = nil
-                            guard ready, room.edit == edit else { return }
-                            let suggestion = shot?.peak ?? 0.9
-                            room.seek(FrameStripScale.sameMoment(value, suggestion) ? nil : value, slot: slot)
+                        FrameStrip(images: frames, time: Binding(get: { time }, set: {
+                            checking = nil
+                            unreadable = false
+                            previewTime = $0
+                        }), scale: strip, commit: { value in
+                            guard ready, room.edit == edit else { previewTime = nil; return }
+                            if FrameStripScale.sameMoment(value, shot?.peak ?? 0.9) {
+                                previewTime = nil
+                                room.seek(nil, slot: slot)
+                            } else {
+                                checking = FrameChoice(edit: edit, slot: slot, source: index, time: value)
+                            }
                         })
                     } else { Text("可调时间不足一帧，已保留当前时刻。").font(.footnote) }
                 } else if candidates.count > 1 {
@@ -320,7 +353,8 @@ struct PanelEditor: View {
                         .disabled(!override).foregroundStyle(Darkroom.amber).frame(minHeight: 44)
                 }
             }.frame(minHeight: 52)
-            Text(timeline ? "\(time.formatted(.number.precision(.fractionLength(2)))) 秒 · 更多菜单可逐帧微调" :
+            Text(unreadable ? "读不到这一帧，已保留原时刻。请换一帧。" :
+                timeline ? "\(time.formatted(.number.precision(.fractionLength(2)))) 秒 · 更多菜单可逐帧微调" :
                 failed ? "预览暂不可用，可通过更多菜单调整位置" :
                 candidates.count > 1 ? "拖动或捏合取景 · 轻点底片换格" : "拖动或捏合画面调整取景")
                 .font(.footnote).monospacedDigit().foregroundStyle(.secondary)
@@ -328,7 +362,7 @@ struct PanelEditor: View {
         }
         .padding(.horizontal, 16).padding(.bottom, 8)
         .disabled(!ready || room.playing)
-        .onChange(of: timeline) { _, _ in previewTime = nil }
+        .onChange(of: timeline) { _, _ in previewTime = nil; checking = nil; unreadable = false }
     }
 }
 
@@ -352,16 +386,27 @@ private struct Alternatives: View {
     let selectedIndex: Int
     @State private var scrollTarget: Int?
     @Environment(\.scenePhase) private var phase
-    @State private var thumbnails = [Int: CGImage]()
+    private struct Thumbnail: Hashable {
+        let index: Int
+        let time: Double
+    }
+
+    private var keys: [Thumbnail] {
+        guard phase == .active, let edit = room.edit, let direction = room.direction else { return [] }
+        return indices.map { Thumbnail(index: $0, time: edit.selectedTime(for: $0) ?? direction.shots[$0].peak) }
+    }
+
+    @State private var thumbnails = [Thumbnail: CGImage]()
 
     var body: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 6) {
-                ForEach(indices, id: \.self) { i in
+                ForEach(keys, id: \.index) { key in
+                    let i = key.index
                     let selected = selectedIndex == i
                     Button { room.choose(i, slot: slot) } label: {
                         ZStack {
-                            if let image = thumbnails[i] {
+                            if let image = thumbnails[key] {
                                 Image(decorative: image, scale: 1).resizable().scaledToFit()
                             } else { Text("\(i + 1)").font(.footnote) }
                         }
@@ -381,15 +426,14 @@ private struct Alternatives: View {
         .defaultScrollAnchor(.center, for: .alignment)
         .scrollPosition(id: $scrollTarget, anchor: .center)
         .onChange(of: slot, initial: true) { _, _ in scrollTarget = selectedIndex }
-        .task(id: phase == .active ? indices : []) {
-            guard phase == .active, let direction = room.direction else { thumbnails = [:]; return }
-            thumbnails = thumbnails.filter { indices.contains($0.key) }
-            for i in indices where thumbnails[i] == nil {
-                guard !Task.isCancelled, let url = room.movie(for: i) else { return }
-                let time = room.edit?.peaks[i] ?? direction.shots[i].peak
-                let image = try? await Loupe.frame(url, time: time, maximum: 160)
-                guard !Task.isCancelled, phase == .active else { return }
-                thumbnails[i] = image
+        .task(id: keys) {
+            let requested = keys
+            thumbnails = thumbnails.filter { requested.contains($0.key) }
+            for key in requested where thumbnails[key] == nil {
+                guard !Task.isCancelled, let url = room.movie(for: key.index) else { return }
+                let image = try? await Loupe.frame(url, time: key.time, maximum: 160)
+                guard !Task.isCancelled, phase == .active, requested == keys else { return }
+                thumbnails[key] = image
             }
         }
     }

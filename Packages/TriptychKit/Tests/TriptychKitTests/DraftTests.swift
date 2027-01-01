@@ -23,6 +23,23 @@ import Testing
         return (session, direction)
     }
 
+    @Test func returningToSameCompositionPreservesConfirmedSaveAcrossLayouts() throws {
+        let (session, direction) = try setup()
+        var draft = Draft(session: session)
+        let confirmed = try #require(PrintRecipe(session.current, in: direction))
+        draft.pending = confirmed
+        draft.resolveSave(alreadySaved: true)
+        draft.session.arrange([1, 2, 0])
+        draft.session.arrange([0, 1, 2])
+        let restored = try reopen(draft)
+        let current = restored.session.current
+        #expect(current.framingSources == [0, 1, 2])
+        let recipe = try #require(PrintRecipe(current, in: direction))
+        #expect(restored.isSaved(recipe))
+        let different = try #require(PrintRecipe(current, in: direction, adjustedPanels: adjusted))
+        #expect(!restored.isSaved(different))
+    }
+
     private let adjusted = [
         CGRect(x: 0, y: 0, width: 434, height: 856),
         CGRect(x: 438, y: 0, width: 642, height: 856),

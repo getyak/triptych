@@ -12,6 +12,11 @@ public struct PrintEdit: Codable, Sendable, Equatable {
     fileprivate var crops: [Int: TileCrop]?
     fileprivate var parked: [Int: Double]?
 
+    /// The thumbnail drawer includes hidden sources, whose edits are not printed.
+    public func selectedTime(for index: Int) -> Double? {
+        peaks[index] ?? parked?[index]
+    }
+
     public func crop(slot: Int) -> TileCrop? {
         guard indices.indices.contains(slot) else { return nil }
         return crops?[indices[slot]]
@@ -20,6 +25,9 @@ public struct PrintEdit: Codable, Sendable, Equatable {
     /// Edits on hidden alternatives must not invalidate a confirmed Photos write.
     public var printed: Self {
         var copy = self
+        // The recipe records actual adjusted panels. The source of the guide
+        // is only an editing aid, not another rendered pixel dependency.
+        copy.framingSources = nil
         copy.parked = nil
         copy.crops = crops?.filter { indices.contains($0.key) }
         if copy.crops?.isEmpty == true { copy.crops = nil }

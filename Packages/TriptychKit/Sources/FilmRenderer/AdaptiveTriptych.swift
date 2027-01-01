@@ -37,7 +37,20 @@ extension PrintGeometry {
                                        exposures: [Exposure]) -> [CGRect] {
         guard layout == .triptych || layout == .hero else { return base }
         let choices: [Set<Int>] = layout == .triptych ? [[], [0], [2]] : [[], [0], [1], [2], [1, 2]]
-        let proposals = [base] + choices.map { frames(layout, count: exposures.count, tall: $0) }
+        var proposals = [base] + choices.map { frames(layout, count: exposures.count, tall: $0) }
+        // A protected landscape can leave most of the tall lead empty. Keep
+        // the lead visibly larger while giving wide supporting shots full width.
+        if layout == .hero, sizes.allSatisfy({ $0.width > $0.height }) {
+            // Try the shallowest lead first to retain movement headroom on close scores.
+            for lead in [CGFloat(744), 800, 872] {
+                let support = (canvas.height - lead - 8) / 2
+                proposals.append([
+                    CGRect(x: 0, y: 0, width: canvas.width, height: lead),
+                    CGRect(x: 0, y: lead + 4, width: canvas.width, height: support),
+                    CGRect(x: 0, y: canvas.height - support, width: canvas.width, height: support)
+                ])
+            }
+        }
         var winner = base
         var least = CGFloat.infinity
         for candidate in proposals {

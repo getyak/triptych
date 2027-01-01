@@ -67,6 +67,10 @@ public struct Direction: Sendable {
         return result
     }
 
+    fileprivate mutating func useFocus(_ area: CGRect?, at index: Int) {
+        shots[index].focalArea = area
+    }
+
     init(shots: [Moment]) throws {
         let ids = shots.indices.compactMap { ShotID($0 + 1) }
         guard ids.count == shots.count else { throw ImportFailure.count(shots.count) }
@@ -214,6 +218,26 @@ public struct PrintRecipe: Sendable, Codable, Equatable {
     private let recipeVersion: Int
     private let filmProcess: FilmProcess?
     private let adjustedPanels: [CGRect]?
+
+    /// Keep the actual saved point of interest for an unchanged exposure.
+    /// Vision can propose slightly different boxes for the same movie frame.
+    func restoringFocus(in direction: Direction, for current: PrintEdit) -> Direction {
+        guard edit.layout == current.layout, edit.indices == current.indices,
+              frames.count == current.indices.count else { return direction }
+        var result = direction
+        for (index, frame) in zip(current.indices, frames) where direction.shots.indices.contains(index) {
+            let shot = direction.shots[index]
+            guard frame.bounds == nil, shot.protectedArea == nil,
+                  edit.peaks[index] == current.peaks[index],
+                  frame.time == (current.peaks[index] ?? shot.peak) else { continue }
+            if let area = frame.focus {
+                guard area.size.width > 0, area.size.height > 0,
+                      SubjectProtection.canvas.contains(area) else { continue }
+            }
+            result.useFocus(frame.focus, at: index)
+        }
+        return result
+    }
 
     /// Only a protected triptych with a portrait row can gain a different
     /// split when a v7 edit is composed with upright movie dimensions.

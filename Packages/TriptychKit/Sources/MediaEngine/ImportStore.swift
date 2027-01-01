@@ -104,14 +104,18 @@ public actor ImportStore {
         return folder
     }
 
-    func commit(_ folder: URL, frames: [IntakeFrame]) throws {
+    @discardableResult
+    func commit(_ folder: URL, frames: [IntakeFrame]) throws -> UUID {
+        guard let id = UUID(uuidString: folder.lastPathComponent), id.uuidString == folder.lastPathComponent
+        else { throw IntakeError.storage }
         let (_, sizes) = try Self.verify(frames, in: folder)
         let data = try JSONEncoder().encode(Manifest(version: 1, frames: frames, sizes: sizes))
         let db = try ImportLedger(directory: directory())
         try Task.checkCancellation()
         try db.change("""
             UPDATE rolls SET manifest=?, state='queued' WHERE id=? AND state='staging'
-            """, [String(decoding: data, as: UTF8.self), folder.lastPathComponent])
+            """, [String(decoding: data, as: UTF8.self), id.uuidString])
+        return id
     }
 
     func abandon(_ folder: URL) throws {
@@ -124,7 +128,7 @@ public actor ImportStore {
 
     /// Only the containing app consumes rolls. iOS runs one such process even
     /// with several scenes. A new launch may reclaim a previous process's lease.
-    private static let available = "(state='queued' OR (state='claimed' AND owner<>?))"
+    private static let available = "(state='queued' OR (state IN ('claimed','incomplete') AND owner<>?))"
 
     /// A snapshot, ordered by insertion. Claiming rechecks eligibility atomically.
     @available(iOSApplicationExtension, unavailable)
@@ -138,6 +142,8 @@ public actor ImportStore {
             }
     }
 
+    /// Resume the previous editor before picking up older saved drafts.
+    /// With no interrupted claim, retain the normal FIFO intake order.
     @available(iOSApplicationExtension, unavailable)
     public func claim() throws -> ImportedRoll? {
         try claim(matching: nil)
@@ -154,24 +160,80 @@ public actor ImportStore {
         let db = try ImportLedger(directory: root)
         try clean(root, db)
         let token = UUID()
-        var parameters = [process.uuidString, token.uuidString, process.uuidString]
+        var parameters = [process.uuidString]
         if let target { parameters.append(target.uuidString) }
         try Task.checkCancellation()
         guard let row = try db.run("""
-            UPDATE rolls SET state='claimed', owner=?, token=?
-            WHERE rowid=(SELECT rowid FROM rolls
-              WHERE \(Self.available) \(target == nil ? "" : "AND id=?")
-              ORDER BY rowid LIMIT 1)
-            RETURNING id, manifest
+            SELECT id, COALESCE(manifest,'') FROM rolls
+            WHERE \(Self.available) \(target == nil ? "" : "AND id=?")
+            ORDER BY (state='claimed') DESC, (state='incomplete'), rowid LIMIT 1
             """, parameters).first else { return nil }
-        // A broken manifest remains on disk and is skipped for this launch. Never
-        // silently replace, partially consume or erase a committed batch.
+
+        // Check the snapshot before writing. A force quit or storage error must
+        // leave the previous restoration order intact. A verified missing file
+        // stays on disk and can be retried next launch, behind intact drafts.
+        let result = Result { try Self.checkedRoll(row, token: token, root: root) }
+        let state: String
+        switch result {
+        case .success: state = "claimed"
+        case .failure(let error as IntakeError) where error == .incomplete: state = "incomplete"
+        case .failure(let error): throw error
+        }
+        try Task.checkCancellation()
+        // Another scene may have acquired or discarded it during validation.
+        // Only a successful conditional update grants access to the files.
+        let changed = try db.run("""
+            UPDATE rolls SET state=?, owner=?, token=?
+            WHERE id=? AND COALESCE(manifest,'')=? AND \(Self.available)
+            RETURNING id
+            """, [state, process.uuidString, token.uuidString, row[0], row[1], process.uuidString])
+        guard !changed.isEmpty else { return nil }
+        return try result.get()
+    }
+
+    private static func checkedRoll(_ row: [String], token: UUID, root: URL) throws -> ImportedRoll {
+        // Never silently replace, partially consume or erase a committed batch.
         guard let id = UUID(uuidString: row[0]), id.uuidString == row[0],
               let manifest = try? JSONDecoder().decode(Manifest.self, from: Data(row[1].utf8)),
               manifest.version == 1 else { throw IntakeError.incomplete }
         let (pairs, sizes) = try Self.verify(manifest.frames, in: root.appending(path: id.uuidString))
         guard sizes == manifest.sizes else { throw IntakeError.incomplete }
         return ImportedRoll(id: id, pairs: pairs, token: token)
+    }
+
+    /// Keep the open draft until both the target and our current lease are
+    /// verified. A concurrent share can never become the user's selection.
+    @available(iOSApplicationExtension, unavailable)
+    public func switchRoll(from active: ImportedRoll, to target: UUID) throws -> ImportedRoll {
+        try Task.checkCancellation()
+        guard active.id != target else { throw IntakeError.lostLease }
+        let root = try directory()
+        let db = try ImportLedger(directory: root)
+        let owner = process.uuidString
+        guard let row = try db.run("SELECT id, manifest FROM rolls WHERE id=? AND \(Self.available)",
+                                   [target.uuidString, owner]).first else { throw IntakeError.lostLease }
+
+        // File checks run before taking the SQLite writer lock. Match the same
+        // immutable manifest again when publishing both changes together.
+        let replacement = try Self.checkedRoll(row, token: UUID(), root: root)
+        try Task.checkCancellation()
+        try db.run("BEGIN IMMEDIATE")
+        do {
+            try db.change("""
+                UPDATE rolls SET state='claimed', owner=?, token=?
+                WHERE id=? AND manifest=? AND \(Self.available)
+                """, [owner, replacement.token.uuidString, target.uuidString, row[1], owner])
+            try db.change("""
+                UPDATE rolls SET state='queued', owner=NULL, token=NULL
+                WHERE id=? AND state='claimed' AND owner=? AND token=?
+                """, [active.id.uuidString, owner, active.token.uuidString])
+            try Task.checkCancellation()
+            try db.run("COMMIT")
+            return replacement
+        } catch {
+            _ = try? db.run("ROLLBACK")
+            throw error
+        }
     }
 
     @available(iOSApplicationExtension, unavailable)

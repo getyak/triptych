@@ -2,7 +2,7 @@ import DesignSystem
 import SwiftUI
 
 struct LiveImportPicker: View {
-    let completion: @MainActor (Result<Void, Error>?) -> Void
+    let completion: @MainActor (Result<UUID, Error>?) -> Void
     @State private var selection: [NSItemProvider] = []
 
     var body: some View {

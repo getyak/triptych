@@ -31,6 +31,11 @@ public struct Draft: Codable, Sendable {
         priorWrite = nil
     }
 
+    public func restoringFocus(in direction: Direction, for edit: PrintEdit) -> Direction {
+        let proof = pending ?? saved[edit.layout]
+        return proof?.restoringFocus(in: direction, for: edit) ?? direction
+    }
+
     public func keepsOriginalFraming(_ original: PrintRecipe) -> Bool {
         guard original.canChangeSplit else { return false }
         if let saved = saved[.triptych], original.matchesFraming(of: saved) { return true }

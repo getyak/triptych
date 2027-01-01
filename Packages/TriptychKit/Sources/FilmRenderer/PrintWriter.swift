@@ -58,7 +58,7 @@ final class PrintWriter {
         try writer.start()
         writer.startSession(atSourceTime: .zero)
         guard try markers.appendImmediately(LiveMetadata.group(cover: cover)) else {
-            throw FilmError.encodingFailed
+            throw writer.error ?? FilmError.encodingFailed
         }
         markers.finish()
     }
@@ -66,7 +66,7 @@ final class PrintWriter {
     private func check() throws {
         try Task.checkCancellation()
         guard .now < deadline else { throw FilmError.timedOut }
-        guard writer.status == .writing else { throw FilmError.encodingFailed }
+        guard writer.status == .writing else { throw writer.error ?? FilmError.encodingFailed }
     }
 
     private func pumpAudio(through limit: CMTime) throws {
@@ -79,7 +79,8 @@ final class PrintWriter {
     }
 
     func develop(_ image: CIImage, using lab: FilmLab) throws -> CVReadOnlyPixelBuffer {
-        guard let pool = video.pixelBufferPool else { throw FilmError.encodingFailed }
+        try check()
+        guard let pool = video.pixelBufferPool else { throw writer.error ?? FilmError.encodingFailed }
         let buffer = try pool.makeMutablePixelBuffer()
         buffer.withUnsafeBuffer {
             lab.context.render(image, to: $0, bounds: PrintGeometry.canvas, colorSpace: FilmLab.video)
@@ -106,7 +107,7 @@ final class PrintWriter {
         }
         writer.endSession(atSourceTime: duration)
         await writer.finishWriting()
-        guard writer.status == .completed else { throw FilmError.encodingFailed }
+        guard writer.status == .completed else { throw writer.error ?? FilmError.encodingFailed }
     }
 
     func cancel() {

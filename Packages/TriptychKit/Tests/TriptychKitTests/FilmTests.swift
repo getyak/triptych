@@ -270,7 +270,7 @@ struct FilmTests {
 extension FilmTests {
     /// Fresh synthetic material only. The 16-bit mono impulse and colour
     /// transition are at t=1.5 s in the original three-second clip.
-    private func fixture(in directory: URL) async throws -> Exposure {
+    private func fixture(in directory: URL, variableRate: Bool = false) async throws -> Exposure {
         let url = directory.appending(path: "source.mov")
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
@@ -303,8 +303,9 @@ extension FilmTests {
             try Task.checkCancellation()
             guard .now < deadline else { throw FilmError.timedOut }
             let previous = frame + packet
-            if frame < 90, try frames.appendImmediately(frame < 45 ? red : green, with: .frame(frame)) {
-                frame += 1
+            let image = variableRate ? (frame.isMultiple(of: 3) ? red : green) : (frame < 45 ? red : green)
+            if frame < 90, try frames.appendImmediately(image, with: .frame(frame)) {
+                frame += variableRate && !frame.isMultiple(of: 3) ? 2 : 1
                 if frame == 90 { frames.finish() }
             }
             if packet < 90 {
@@ -380,6 +381,37 @@ extension FilmTests {
             let blue = pixel(image, y: 1700)
             #expect(green[1] > green[0])
             #expect(blue[2] > blue[1])
+        }
+    }
+
+    @Test func variableFrameIntervalsMatchAcrossDecoderRestarts() async throws {
+        let root = ProcessInfo.processInfo.environment["DEV_ARTIFACT_DIR"].map {
+            URL(fileURLWithPath: $0, isDirectory: true)
+        } ?? FileManager.default.temporaryDirectory
+        let directory = root.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = try await fixture(in: directory, variableRate: true)
+        let clip = try await SourceClip(source)
+        let context = CIContext()
+        func isRed(_ image: CIImage) -> Bool {
+            var pixel = [UInt8](repeating: 0, count: 4)
+            context.render(image, toBitmap: &pixel, rowBytes: 4,
+                           bounds: CGRect(x: image.extent.midX, y: image.extent.midY, width: 1, height: 1),
+                           format: .RGBA8, colorSpace: FilmLab.paper)
+            return pixel[0] > pixel[1]
+        }
+        let start = CMTime.frame(9) + .ticks(500)
+        let reference = try await ExposureReader.read(0..<13, clip: clip, start: start).map(isRed)
+        #expect(Set(reference).count == 2)
+        for reduced in [false, true] {
+            let load = RenderLoad(bytesPerFrame: 58_000_000, reduced: reduced)
+            var actual: [Bool] = []
+            for batch in load.windows(count: 13) {
+                let decoded = try await ExposureReader.read(batch, clip: clip, start: start)
+                actual.append(contentsOf: decoded.map(isRed))
+            }
+            #expect(actual == reference)
         }
     }
 

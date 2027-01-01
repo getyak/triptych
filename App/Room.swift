@@ -50,6 +50,7 @@ final class Room {
     private(set) var live: PHLivePhoto?
     private(set) var progress = 0
     private(set) var busy = false
+    private(set) var retrying = false
     private(set) var saving = false
     private(set) var closing = false
     private(set) var failure: String?
@@ -459,6 +460,7 @@ final class Room {
         #if DEBUG
         if !first { measurements.start(.edit) }
         #endif
+        retrying = false
         progress = first ? 50 : 0
         busy = true
         failure = nil
@@ -499,10 +501,22 @@ final class Room {
                 let directory = try await files.folder()
                 building = directory
                 try Task.checkCancellation()
-                let result = try await renderer.render(plan, mood: edit.mood, audioIndex: audio,
-                                                       directory: directory) { [weak self] fraction in
-                    Task { @MainActor in self?.update(id, .printing, 70 + Int(28 * fraction)) }
-                }
+                let result = try await renderer.render(
+                    plan, mood: edit.mood, audioIndex: audio, directory: directory,
+                    onRetry: { [weak self] in
+                        Task { @MainActor in
+                            guard let self, self.revision == id, self.busy else { return }
+                            self.retrying = true
+                            #if DEBUG
+                            self.measurements.retry()
+                            #endif
+                        }
+                    },
+                    progress: { [weak self] fraction in
+                        Task { @MainActor in self?.update(id, .printing, 70 + Int(28 * fraction)) }
+                    })
+                try Task.checkCancellation()
+                guard id == revision else { throw CancellationError() }
                 let photo = try await library.preflight(result)
                 try Task.checkCancellation()
                 guard id == revision else { throw CancellationError() }
@@ -539,7 +553,22 @@ final class Room {
                 case FilmError.unsupportedTiming: failure = "动态时间不足，请撤销或换一个时刻。"
                 case FilmError.missingAudio: failure = "无法保留原声。可切换静音后重试。"
                 case FilmError.invalidPair, PhotoIssue.invalid, PhotoIssue.loading: failure = "未通过实况配对检查。原片还在，请重试。"
-                default: failure = "显影未完成。请解锁并检查可用空间，再试一次。"
+                case FilmError.timedOut: failure = "合成实况用时过长。请稍后重试。"
+                default:
+                    if !UIApplication.shared.isProtectedDataAvailable {
+                        failure = "请解锁 iPhone 后继续显影。"
+                    } else {
+                        switch RenderRecovery(error) {
+                        case .mediaReset: failure = "系统媒体服务中断，实况未生成。请稍后重试。"
+                        case .memory: failure = "可用内存不足，实况未生成。请稍后重试。"
+                        case .codecBusy: failure = "系统正在处理其他视频。请稍后重试。"
+                        case .storage: failure = "存储空间不足。请腾出空间后重试。"
+                        case .access: failure = "暂时无法读写显影文件。请稍后重试。"
+                        case .decode: failure = "无法读取部分动态画面。请重试或重新选片。"
+                        case .encode: failure = "无法写入实况视频。请重试。"
+                        case .other: failure = "未能完成实况合成。原片还在，请重试。"
+                        }
+                    }
                 }
             }
         }

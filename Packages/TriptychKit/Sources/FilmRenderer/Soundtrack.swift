@@ -44,7 +44,7 @@ struct Soundtrack {
             bytes += sample.totalSampleSize
             result.append(sample)
         }
-        guard !result.isEmpty, reader.status == .completed else { throw FilmError.missingAudio }
+        guard !result.isEmpty, reader.status == .completed else { throw reader.error ?? FilmError.missingAudio }
         samples = result
     }
 

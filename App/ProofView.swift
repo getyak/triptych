@@ -426,7 +426,10 @@ struct ProofView: View {
                 Button("没有存入，回到编辑") { room.resolveSave(alreadySaved: false) }.buttonStyle(.glass)
             } else if let message = room.failure {
                 Text(message).font(.callout).multilineTextAlignment(.center)
-                Button("重试") { room.resume() }.buttonStyle(.glass)
+                Button("重试") { room.resume() }.buttonStyle(.glass).frame(minHeight: 44)
+            } else if room.busy && room.retrying {
+                Text("正在分段重试，保留原画质与声音设置")
+                    .font(.callout).multilineTextAlignment(.center)
             }
             if singleRow {
                 HStack(spacing: 8) {

@@ -45,6 +45,8 @@ struct ProofView: View {
     @State private var receipt = false
     @State private var sharing = false
     @State private var visibleSave: UUID?
+    @State private var restoreCaption: String?
+    @GestureState private var railActive = false
     @State private var receiptAction: Receipt.Action?
     @State private var touch = 1
     @State private var needsHint = true
@@ -52,7 +54,7 @@ struct ProofView: View {
     @State private var drag: CGFloat = 0
     @State private var entered = false
     @State private var pressing = false
-    @State private var touching = false
+    @GestureState private var touching = false
 
     private var interactive: Bool { !room.saving && !room.closing && !room.pending }
     private var controls: Bool { !room.focused || voiceOver || switchControl || type.isAccessibilitySize }
@@ -65,7 +67,7 @@ struct ProofView: View {
     }
     private var canHide: Bool {
         interactive && !voiceOver && !switchControl && !type.isAccessibilitySize && !receipt && !sharing && !ending && !choosingLayout
-            && !room.playing && room.adjusting == nil && !touching && room.failure == nil
+            && !room.playing && room.adjusting == nil && !touching && !pressing && !railActive && room.failure == nil
             && room.live != nil && room.queued.isEmpty && room.draft?.session.canUndo != true && phase == .active
     }
     private var idleKey: Int { canHide && controls ? touch : 0 }
@@ -90,7 +92,7 @@ struct ProofView: View {
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: controls)
         .onAppear { withAnimation(reduceMotion ? nil : .timingCurve(0.20, 0.72, 0.25, 1, duration: 0.92)) { entered = true } }
         .onChange(of: room.live != nil) { _, available in if !available { room.focused = false } }
-        .onChange(of: phase) { _, _ in room.focused = false; endPress(); touching = false }
+        .onChange(of: phase) { _, _ in room.focused = false; endPress() }
         .onChange(of: edit) { _, _ in touch += 1; needsHint = false }
         .task(id: room.live != nil) {
             guard needsHint, room.live != nil else { return }
@@ -103,7 +105,17 @@ struct ProofView: View {
                 AccessibilityNotification.Announcement("已存到照片").post()
             }
         }
-        .onDisappear { visibleSave = nil }
+        .onChange(of: room.frameNotice) { _, message in
+            restoreCaption = message
+            if let message { AccessibilityNotification.Announcement(message).post() }
+        }
+        .onDisappear { visibleSave = nil; restoreCaption = nil }
+        .task(id: restoreCaption) {
+            guard let caption = restoreCaption else { return }
+            do { try await Task.sleep(for: .milliseconds(1650)) } catch { return }
+            guard caption == restoreCaption else { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { restoreCaption = nil }
+        }
         .task(id: visibleSave) {
             guard let notice = visibleSave else { return }
             do { try await Task.sleep(for: .seconds(3)) } catch { return }
@@ -271,17 +283,20 @@ struct ProofView: View {
                     paper.gesture(panelTap(scale: scale))
                         .gesture(ProofSwipe(direction: .left) { turn(1) })
                         .gesture(ProofSwipe(direction: .right) { turn(-1) })
-                        .gesture(ProofHold { active in
-                            if active, room.live != nil { pressing = true; room.playing = true }
-                            else { endPress() }
-                        })
                 } else {
                     paper.gesture(gesture(width: width, scale: scale))
-                        .simultaneousGesture(DragGesture(minimumDistance: 0)
-                            .onChanged { _ in touching = true }
-                            .onEnded { _ in touching = false; touch += 1; endPress() })
                 }
             }
+            .gesture(ProofHold { active in
+                if active, room.live != nil {
+                    pressing = true
+                    room.playing = true
+                } else { endPress() }
+            })
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 0).updating($touching) { _, down, _ in down = true },
+                isEnabled: !type.isAccessibilitySize
+            )
             .offset(x: reduceMotion ? 0 : drag, y: entered || reduceMotion ? 0 : -26)
             .opacity(entered ? 1 : 0.25)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -298,11 +313,6 @@ struct ProofView: View {
     }
 
     private func gesture(width: CGFloat, scale: CGFloat) -> some Gesture {
-        let hold = LongPressGesture(minimumDuration: 0.28, maximumDistance: 12)
-            .onEnded { _ in
-                if room.live != nil { pressing = true; room.playing = true }
-                else { room.focused = false }
-            }
         let swipe = DragGesture(minimumDistance: 12)
             .onChanged { value in
                 if interactive && abs(value.translation.width) > abs(value.translation.height) {
@@ -316,11 +326,12 @@ struct ProofView: View {
                       abs(value.translation.width) > width * 0.18 || abs(value.velocity.width) > 480 else { return }
                 turn(value.translation.width < 0 ? 1 : -1)
             }
-        return hold.exclusively(before: swipe.exclusively(before: panelTap(scale: scale)))
+        return swipe.exclusively(before: panelTap(scale: scale))
     }
 
     private func panelTap(scale: CGFloat) -> some Gesture {
         SpatialTapGesture().onEnded { value in
+            touch += 1
             if immersivePlayback { room.playing = false; room.focused = false; return }
             guard controls else { room.focused = false; return }
             guard interactive, scale > 0, canEditPanels else { return }
@@ -339,7 +350,7 @@ struct ProofView: View {
                     .font(.footnote.weight(.medium))
                     .printCaption().allowsHitTesting(false)
             }
-            if confirmation || !room.queued.isEmpty {
+            if visibleRestore != nil || confirmation || showsDraftState || !room.queued.isEmpty {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 16) { proofStatus }
                     VStack(spacing: 4) { proofStatus }
@@ -356,7 +367,7 @@ struct ProofView: View {
             if singleRow {
                 HStack(spacing: 8) {
                     rail
-                    adjustments(compact: true).frame(width: 104).disabled(!interactive)
+                    adjustments(compact: true).frame(width: 113).disabled(!interactive)
                     save
                 }
             } else {
@@ -386,9 +397,26 @@ struct ProofView: View {
         .padding(.horizontal, singleRow ? 10 : 16).padding(.bottom, 10)
     }
 
+    // A new line inserted above the controls can push the rail below the
+    // scroll viewport. Keep the same status row throughout a large-type edit.
+    private var showsDraftState: Bool {
+        type.isAccessibilitySize && !room.pending && room.failure == nil
+    }
+
+    private var visibleRestore: String? {
+        !room.playing && restoreCaption == room.frameNotice ? restoreCaption : nil
+    }
+
     @ViewBuilder private var proofStatus: some View {
-        if confirmation {
+        if let caption = visibleRestore {
+            Text(caption).font((type.isAccessibilitySize ? Font.subheadline : .footnote).weight(.medium)).monospacedDigit()
+                .printCaption().allowsHitTesting(false)
+        } else if confirmation {
             Label(justSaved ? "已存到照片" : "已保存的版本", systemImage: "checkmark.circle.fill")
+                .font(.subheadline.weight(.medium))
+                .printCaption()
+        } else if showsDraftState {
+            Text(room.saving ? "正在保存" : room.busy ? "正在显影" : "这版尚未保存")
                 .font(.subheadline.weight(.medium))
                 .printCaption()
         }
@@ -411,7 +439,14 @@ struct ProofView: View {
 
     @ViewBuilder private var layoutName: some View {
         if type.isAccessibilitySize {
-            Menu(edit.layout.title) { layoutChoices }.frame(minHeight: 44)
+            Menu { layoutChoices } label: {
+                HStack(spacing: 6) {
+                    Text(edit.layout.title)
+                    Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+                }
+                .padding(.horizontal, 10).target()
+            }
+            .filmGlass().accessibilityLabel(edit.layout.title).accessibilityHint("选择母版")
         } else {
             Text(edit.layout.title).font(.headline).fixedSize().printCaption()
         }
@@ -434,11 +469,13 @@ struct ProofView: View {
             .accessibilityLabel("微调关键帧")
             .disabled(!canEditPanels)
             if let undo = room.draft?.session.undoKind {
+                Rectangle().fill(.primary.opacity(0.35)).frame(width: 1, height: 18)
+                    .padding(.horizontal, 4).accessibilityHidden(true)
                 if room.saved {
                     Menu {
                         Section("相册里的作品会保留") {
                             Button(undo.title, systemImage: "arrow.uturn.backward") {
-                                room.change { $0.undo() }
+                                room.undo()
                             }
                         }
                     } label: {
@@ -447,7 +484,7 @@ struct ProofView: View {
                     .accessibilityIdentifier("proof.history")
                     .accessibilityHint(undo.title)
                 } else {
-                    Button { room.change { $0.undo() } } label: {
+                    Button { room.undo() } label: {
                         Text("撤销").adjustmentTarget(compact)
                     }
                     .accessibilityIdentifier("proof.undo")
@@ -535,8 +572,12 @@ struct ProofView: View {
     }
 
     private var rail: some View {
-        MoodRail(mood: edit.mood) { value in room.change { $0.setMood(value) } }
-            .disabled(!interactive)
+        MoodRail(mood: edit.mood, sliding: $railActive, snapshot: { room.draft?.session }) { value, origin in
+            room.change { session in
+                if let origin { session.setMood(value, startingAt: origin) }
+                else { session.setMood(value) }
+            }
+        }.disabled(!interactive)
     }
 
     private var save: some View {
@@ -636,7 +677,10 @@ private struct LayoutMark: Shape {
 
 private struct MoodRail: View {
     let mood: Mood
-    let select: (Mood) -> Void
+    let sliding: GestureState<Bool>
+    let snapshot: () -> PrintSession?
+    let select: (Mood, PrintSession?) -> Void
+    @State private var origin: PrintSession?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var index: Int { Mood.allCases.firstIndex(of: mood) ?? 0 }
 
@@ -665,18 +709,27 @@ private struct MoodRail: View {
         .frame(minWidth: 92, minHeight: 50).contentShape(Capsule()).filmGlass()
         .overlay {
             GeometryReader { box in
-                Color.clear.contentShape(Capsule()).gesture(DragGesture(minimumDistance: 0).onChanged { value in
-                    let ratio = (value.location.x - 12) / max(1, box.size.width - 24)
-                    let next = Int((4 * min(1, max(0, ratio))).rounded())
-                    if next != index { select(Mood.allCases[next]) }
-                })
+                Color.clear.contentShape(Capsule()).gesture(
+                    DragGesture(minimumDistance: 0)
+                        .updating(sliding) { _, active, _ in active = true }
+                        .onChanged { value in
+                            if origin == nil { origin = snapshot() }
+                            let ratio = (value.location.x - 12) / max(1, box.size.width - 24)
+                            let next = Int((4 * min(1, max(0, ratio))).rounded())
+                            if let origin, snapshot()?.current.mood != Mood.allCases[next] {
+                                select(Mood.allCases[next], origin)
+                            }
+                        }
+                        .onEnded { _ in origin = nil }
+                )
             }
         }
+        .onChange(of: sliding.wrappedValue) { _, active in if !active { origin = nil } }
         .accessibilityElement(children: .ignore).accessibilityLabel("氛围")
         .accessibilityValue("\(mood.title)，第 \(index + 1) 档，共五档")
         .accessibilityAdjustableAction { direction in
             let step = direction == .increment ? 1 : -1
-            select(Mood.allCases[min(4, max(0, index + step))])
+            select(Mood.allCases[min(4, max(0, index + step))], nil)
         }
     }
 }

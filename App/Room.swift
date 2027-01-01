@@ -163,6 +163,13 @@ final class Room {
         resume()
     }
 
+    func queuedSummary(_ id: UUID) async -> PrintSession.Summary? {
+        guard !closing, queued.contains(id) else { return nil }
+        let summary = await files.summary(id)
+        guard !Task.isCancelled, !closing, queued.contains(id) else { return nil }
+        return summary
+    }
+
     func openQueued(_ id: UUID) {
         guard queued.contains(id), !picker, !saving, !closing else { return }
         if roll == nil { load(preferred: id) }

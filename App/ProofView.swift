@@ -486,7 +486,7 @@ struct ProofView: View {
             choosingLayout = true
         } label: {
             HStack(spacing: 5) {
-                LayoutMark(frames: markFrames(for: edit.layout)).frame(width: 15, height: 20)
+                LayoutMark(layout: edit.layout, frames: markFrames(for: edit.layout)).frame(width: 15, height: 20)
                 Text(edit.layout.title).font(.footnote.weight(.medium)).fixedSize()
                 Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
             }
@@ -518,7 +518,7 @@ struct ProofView: View {
                     room.change { $0.select(layout) }
                 } label: {
                     VStack(spacing: 5) {
-                        LayoutMark(frames: markFrames(for: layout)).frame(width: 20, height: 26)
+                        LayoutMark(layout: layout, frames: markFrames(for: layout)).frame(width: 20, height: 26)
                             .foregroundStyle(chosen ? Darkroom.canvas : Darkroom.paper)
                             .frame(width: 40, height: 40)
                             .background(chosen ? Darkroom.paper : .clear, in: Circle())
@@ -609,11 +609,25 @@ private struct ProofSwipe: UIGestureRecognizerRepresentable {
 }
 
 private struct LayoutMark: Shape {
+    let layout: PrintLayout
     let frames: [CGRect]
     func path(in rect: CGRect) -> Path {
         var path = Path()
+        // Three contact prints otherwise collapse into the same glyph as a triptych.
+        let perforated = layout == .contact && frames.count == 3
+        let canvas = rect.insetBy(dx: perforated ? 3 : 0, dy: 0)
+        if perforated {
+            let pitch = rect.height / 6
+            for x in [rect.minX, rect.maxX - 2] {
+                for slot in 0..<6 {
+                    let y = rect.minY + (CGFloat(slot) + 0.5) * pitch
+                    path.addRect(CGRect(x: x, y: y - 1, width: 2, height: 2))
+                }
+            }
+        }
         for frame in frames {
-            let box = frame.applying(CGAffineTransform(scaleX: rect.width / 1080, y: rect.height / 1920))
+            let box = frame.applying(CGAffineTransform(scaleX: canvas.width / 1080, y: canvas.height / 1920))
+                .offsetBy(dx: canvas.minX, dy: canvas.minY)
             path.addRoundedRect(in: box.insetBy(dx: 0.8, dy: 0.8), cornerSize: CGSize(width: 1, height: 1))
         }
         return path

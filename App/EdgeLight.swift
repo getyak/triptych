@@ -61,6 +61,6 @@ struct EdgeLight: View {
                              blue: Double(bytes[i + 2]) / 255)
             }
         }
-        return Swatches(top: row(0), bottom: row(15))
+        return withExtendedLifetime(context) { Swatches(top: row(0), bottom: row(15)) }
     }
 }

@@ -58,3 +58,23 @@ import MediaEngine
         try PrintSession(order: [.triptych: [0,1,1]], count: 3)
     }
 }
+
+@Test func layoutIndicatorsUseTheLastArrangementWithoutChangingHistory() throws {
+    var session = try PrintSession(order: [.triptych: [0,1,2], .hero: [1,0,2],
+                                           .best: [1], .contact: [0,1,2,3]], count: 4)
+    let replaced = session.replace(slot: 0, alternatives: [3])
+    #expect(replaced)
+    let revised = session.current
+    session.select(.contact)
+    let exchanged = session.replace(slot: 0, alternatives: [2])
+    #expect(exchanged)
+    session = try JSONDecoder().decode(PrintSession.self, from: JSONEncoder().encode(session))
+    #expect(session.edit(for: .triptych) == revised)
+    #expect(session.edit(for: .hero)?.indices == [1,0,2])
+    #expect(session.edit(for: .contact)?.indices == [2,1,0,3])
+    #expect(session.current.layout == .contact)
+    #expect(session.undoKind == .replacement)
+    session.undo()
+    #expect(session.edit(for: .contact)?.indices == [0,1,2,3])
+    #expect(session.edit(for: .triptych) == revised)
+}

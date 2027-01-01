@@ -350,7 +350,7 @@ struct ProofView: View {
                     .font(.footnote.weight(.medium))
                     .printCaption().allowsHitTesting(false)
             }
-            if visibleRestore != nil || confirmation || !room.queued.isEmpty {
+            if visibleRestore != nil || confirmation || showsDraftState || !room.queued.isEmpty {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 16) { proofStatus }
                     VStack(spacing: 4) { proofStatus }
@@ -397,16 +397,26 @@ struct ProofView: View {
         .padding(.horizontal, singleRow ? 10 : 16).padding(.bottom, 10)
     }
 
+    // A new line inserted above the controls can push the rail below the
+    // scroll viewport. Keep the same status row throughout a large-type edit.
+    private var showsDraftState: Bool {
+        type.isAccessibilitySize && !room.pending && room.failure == nil
+    }
+
     private var visibleRestore: String? {
         !room.playing && restoreCaption == room.frameNotice ? restoreCaption : nil
     }
 
     @ViewBuilder private var proofStatus: some View {
         if let caption = visibleRestore {
-            Text(caption).font(.footnote.weight(.medium)).monospacedDigit()
+            Text(caption).font((type.isAccessibilitySize ? Font.subheadline : .footnote).weight(.medium)).monospacedDigit()
                 .printCaption().allowsHitTesting(false)
         } else if confirmation {
             Label(justSaved ? "已存到照片" : "已保存的版本", systemImage: "checkmark.circle.fill")
+                .font(.subheadline.weight(.medium))
+                .printCaption()
+        } else if showsDraftState {
+            Text(room.saving ? "正在保存" : room.busy ? "正在显影" : "这版尚未保存")
                 .font(.subheadline.weight(.medium))
                 .printCaption()
         }
@@ -429,7 +439,14 @@ struct ProofView: View {
 
     @ViewBuilder private var layoutName: some View {
         if type.isAccessibilitySize {
-            Menu(edit.layout.title) { layoutChoices }.frame(minHeight: 44)
+            Menu { layoutChoices } label: {
+                HStack(spacing: 6) {
+                    Text(edit.layout.title)
+                    Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+                }
+                .padding(.horizontal, 10).target()
+            }
+            .filmGlass().accessibilityLabel(edit.layout.title).accessibilityHint("选择母版")
         } else {
             Text(edit.layout.title).font(.headline).fixedSize().printCaption()
         }

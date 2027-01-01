@@ -49,6 +49,10 @@ h2{font-size:21px;line-height:1.25;margin:0;font-weight:550}
 .print>*:last-child:before{background-position:left bottom}
 .print.alt>*:nth-child(2):before{background-position:right center}
 .sheet{display:grid;gap:10px;padding:16px;background:#19191a}
+dialog{width:min(306px,90vw);border:none;padding:0;border-radius:26px}
+dialog::backdrop{background:#000b}
+#homeActions{margin-top:auto}
+#homeActions button{flex:1;padding:0 4px;font-size:14px}
 .lock{background:radial-gradient(ellipse at 15% 0%,#5e6c7c,#21232b 53%,#100f13);text-align:center}
 .time{letter-spacing:-.07em;font:550 65px/1.1 -apple-system,BlinkMacSystemFont,sans-serif}
 .lock .notice{text-align:left;background:#2e3038;margin-top:auto;margin-bottom:36px;border-radius:22px;padding:16px}
@@ -120,6 +124,29 @@ progress{accent-color:var(--amber);width:100%;height:6px}
   <div id="dismissed" class="sheet" hidden>
    <p>这组已隐藏。相册里的照片都还在。</p><button id="restore">撤销</button>
   </div>
+  <p id="off" role="status" hidden>自动出片已关闭。仍可手动选片。</p>
+  <div id="homeActions" class="row">
+   <button id="manual" aria-haspopup="dialog">从相册选择</button>
+   <button id="settings" aria-haspopup="dialog">自动出片</button>
+  </div>
+  <dialog id="picker" aria-labelledby="manualTitle">
+   <form method="dialog" class="sheet">
+    <h2 id="manualTitle">手动选片</h2>
+    <p>App 会打开系统选片器。分镜用三张样片演示，不访问你的相册。</p>
+    <button class="white" value="demo">用样片显影</button>
+    <button value="cancel">取消</button>
+   </form>
+  </dialog>
+  <dialog id="preferences" aria-labelledby="settingsTitle">
+   <form method="dialog" class="sheet">
+    <h2 id="settingsTitle">自动出片</h2>
+    <p id="scope"></p>
+    <p>关闭后清除未保留的自动作品。已保留的草稿和相册照片不变。</p>
+    <button id="mute" value="mute" hidden>仅关闭作品提醒</button>
+    <button value="stop">关闭自动出片</button>
+    <button value="cancel">返回</button>
+   </form>
+  </dialog>
  </section>
  <section id="pending" class="screen" hidden>
   <div class="row"><span class="brand">Triptych</span><span class="stamp">样片</span></div>
@@ -193,14 +220,25 @@ for (const [i,id] of ids.entries()) {
  byId('scene').add(new Option(number+'  '+scenes[id][0],id));
 }
 let canOffer = true;
+let disabled = false;
+let skipped = false;
+let reminders = false;
 function show(id, source) {
- canOffer = source !== 'alert' && source !== 'active';
+ // Scene navigation starts an independent example. In-scene actions keep the choice.
+ if (!source || source === 'choose') {
+  disabled = skipped = false;
+  reminders = id === 'alert';
+ }
+ if (id === 'alert') reminders = true;
+ canOffer = !reminders && source !== 'active';
  const [,title,description] = scenes[id];
  byId('index').textContent = 'TRIPTYCH    /    0'+(ids.indexOf(id)+1)+' — 0'+ids.length;
  byId('title').textContent = title;
  byId('description').textContent = description;
  byId('scene').value = id;
- setDismissed(false);
+ setDismissed(skipped || disabled);
+ byId('dismissed').hidden = !skipped || disabled;
+ byId('off').hidden = !disabled;
  setOffer(false);
  byId('permission').querySelector('.print').classList.toggle('alt',id === 'permission' && print.classList.contains('alt'));
  for (const name of ids) byId(name).hidden = name !== id;
@@ -216,7 +254,7 @@ document.querySelectorAll('[data-next]').forEach(button => {
  button.onclick = () => {
   const target = button.dataset.next;
   show(target, button.closest('section')?.id);
-  if (!nav.contains(button)) byId(target).querySelector('button:not([hidden]), input').focus({preventScroll:true});
+  if (!nav.contains(button)) byId(target).querySelector('button:not([hidden], [hidden] button), input').focus({preventScroll:true});
  };
 });
 function setOptions(open) {
@@ -227,11 +265,45 @@ byId('more').onclick = () => setOptions(byId('options').hidden);
 byId('cancel').onclick = () => {setOptions(false);byId('more').focus()};
 function setDismissed(value) {
  setOptions(false);
- for (const item of byId('home').querySelectorAll('.print,.white,#more,.stamp')) item.hidden = value;
+ for (const item of byId('home').querySelectorAll('.print,[data-next=view],#more,.stamp')) item.hidden = value;
  byId('dismissed').hidden = !value;
 }
-byId('dismiss').onclick = () => {setDismissed(true);byId('restore').focus()};
-byId('restore').onclick = () => {setDismissed(false);byId('more').focus()};
+byId('dismiss').onclick = () => {skipped = true;setDismissed(true);byId('restore').focus()};
+byId('restore').onclick = () => {skipped = false;setDismissed(false);byId('more').focus()};
+function openSheet(id) {
+ setOptions(false);
+ const dialog = byId(id);
+ dialog.returnValue = '';
+ dialog.showModal();
+}
+byId('manual').onclick = () => openSheet('picker');
+byId('picker').onclose = () => {
+ if (byId('picker').returnValue !== 'demo') return;
+ show('active','picker');
+ byId('active').querySelector('button').focus();
+};
+byId('settings').onclick = () => {
+ if (!byId('off').hidden) {
+  show('choose');
+  document.querySelector('#choose input:checked').focus();
+  return;
+ }
+ const scope = document.querySelector('#choose input:checked').parentElement.textContent;
+ byId('scope').textContent = scope + (reminders ? '　·　作品提醒开启' : '　·　作品提醒关闭');
+ byId('mute').hidden = !reminders;
+ openSheet('preferences');
+};
+byId('preferences').onclose = () => {
+ const choice = byId('preferences').returnValue;
+ if (choice === 'mute') reminders = false;
+ if (choice !== 'stop') return;
+ disabled = true;
+ reminders = false;
+ setDismissed(true);
+ byId('dismissed').hidden = true;
+ byId('off').hidden = false;
+ byId('manual').focus();
+};
 byId('scene').onchange = event => show(event.target.value);
 byId('swap').onclick = () => {
  setSaved(false);

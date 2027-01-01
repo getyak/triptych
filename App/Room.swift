@@ -54,7 +54,12 @@ final class Room {
     var focused = false
     var adjusting: Int?
     private(set) var queued: [UUID] = []
-    private(set) var previousRoll: UUID?
+    struct PreviousRoll {
+        let id: UUID
+        let count: Int
+        let wasSaved: Bool
+    }
+    private(set) var previousRoll: PreviousRoll?
     private var query = UUID()
     private var grace: UIBackgroundTaskIdentifier = .invalid
     var count: Int { roll?.pairs.count ?? 0 }
@@ -495,6 +500,7 @@ final class Room {
     func finish(switchingTo next: UUID? = nil) {
         guard !saving, !closing, let roll else { return }
         closing = true
+        let leaving = PreviousRoll(id: roll.id, count: roll.pairs.count, wasSaved: saved)
         dial.cancelPending()
         saveNotice = nil
         frameNotice = nil
@@ -532,7 +538,7 @@ final class Room {
                 folder = nil
                 direction = nil
                 draft = nil
-                previousRoll = replacement == nil ? nil : roll.id
+                previousRoll = replacement == nil ? nil : leaving
                 self.roll = replacement
                 focused = false
                 adjusting = nil

@@ -63,7 +63,11 @@ struct DarkroomView: View {
             Button("移除本地草稿", role: .destructive) { room.finish() }
             Button("继续编辑", role: .cancel) {}
         } message: {
-            Text("移除草稿会丢失未保存的调整。相册里的原片和已存作品都会保留。")
+            if room.pending {
+                Text("移除后将丢失本地调整和待确认的保存记录。相册里的照片不受影响。")
+            } else {
+                Text("另选实况会保留这组和所有调整。移除草稿会丢失未保存的调整，不影响相册。")
+            }
         }
     }
 
@@ -241,6 +245,11 @@ private struct PrivateSurface: ViewModifier {
     }
 }
 
+private extension Room.PreviousRoll {
+    var state: String { wasSaved ? "已保存" : "草稿" }
+    var title: String { "上一组 · \(count) 张 · \(state)" }
+}
+
 struct QueueMenu: View {
     let room: Room
     var compact = false
@@ -251,20 +260,27 @@ struct QueueMenu: View {
     }
 
     var body: some View {
-        if let previous = room.previousRoll, room.queued == [previous] {
+        if let previous = room.previousRoll, room.queued == [previous.id] {
             Button {
-                room.openQueued(previous)
+                room.openQueued(previous.id)
             } label: {
-                Label("回到上一组", systemImage: "arrow.uturn.backward")
-                    .font(.subheadline.weight(.medium)).frame(minHeight: 44)
+                Label(previous.title, systemImage: "arrow.uturn.backward")
+                    .font(.subheadline.weight(.medium))
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(minHeight: 44).contentShape(Capsule())
             }
             .buttonStyle(.glass)
+            .accessibilityLabel("回到上一组")
+            .accessibilityValue("\(previous.count) 张实况，\(previous.state)")
             .accessibilityHint("保留当前草稿，回到刚才的旅程")
         } else {
             Menu {
                 ForEach(Array(room.queued.enumerated().reversed()), id: \.element) { index, id in
-                    Button(id == room.previousRoll ? "第 \(index + 1) 组 · 上一组" : "第 \(index + 1) 组") {
-                        room.openQueued(id)
+                    if let previous = room.previousRoll, id == previous.id {
+                        Button(previous.title, systemImage: "arrow.uturn.backward") { room.openQueued(id) }
+                    } else {
+                        Button("第 \(index + 1) 组") { room.openQueued(id) }
                     }
                 }
             } label: {

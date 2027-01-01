@@ -230,10 +230,19 @@ extension Direction {
 
     /// Bounded search across the entire roll, even for sources outside the
     /// initial shortlist. Include locked anchors before filling the first hole.
-    public func remixes(for edit: PrintEdit, avoiding recent: [[Int]] = []) -> [[Int]] {
+    public func remixes(for edit: PrintEdit, avoiding recent: [[Int]] = [],
+                        checked: ProofReview? = nil) -> [[Int]] {
         let open = edit.indices.indices.filter { !edit.locks.contains($0) }
         guard !open.isEmpty, edit.indices.allSatisfy(shots.indices.contains) else { return [] }
-        let pool = shots.indices.filter { shots[$0].feasible }
+        // A full-resolution rendered panel can reveal a divider missed in
+        // the small source thumbnail. Exclude that source, not just the slot.
+        let suspect = Set((checked?.dividedSlots ?? []).compactMap { slot in
+            edit.indices.indices.contains(slot) ? edit.indices[slot] : nil
+        })
+        let feasible = shots.indices.filter { shots[$0].feasible }
+        let pinned = Set(edit.locks.map { edit.indices[$0] })
+        let preferred = feasible.filter { pinned.contains($0) || (!suspect.contains($0) && !shots[$0].divided) }
+        let pool = preferred.count >= edit.indices.count ? preferred : feasible
         let fresh = pool.contains { !edit.indices.contains($0) }
         guard fresh || open.count > 1 else { return [] }
         var seed = edit.indices

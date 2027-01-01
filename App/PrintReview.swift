@@ -26,10 +26,17 @@ extension PrintComposition {
         exposures.enumerated().map { slot, exposure in
             let index = edit.indices[slot]
             let motion = edit.peaks[index] == nil ? direction.shots[index].actionArea : nil
-            guard let geometry = exposure.geometry,
-                  let target = exposure.protectedArea ?? motion ?? exposure.focalArea,
+            guard let target = exposure.protectedArea ?? motion ?? exposure.focalArea,
                   !target.isEmpty else { return 1 }
-            let visible = geometry.resolve(exposure.crop).visible
+            let visible: CGRect
+            if let geometry = exposure.geometry {
+                visible = geometry.resolve(exposure.crop).visible
+            } else if let size = direction.shots[index].uprightSize,
+                      let rect = try? PrintGeometry.visibleSource(in: size, panel: frames[slot],
+                                                                  protectedArea: exposure.protectedArea,
+                                                                  focalArea: exposure.focalArea) {
+                visible = rect
+            } else { return 0 }
             let safe = target.insetBy(dx: -0.025, dy: -0.025)
                 .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
             let inside = safe.intersection(visible)
@@ -100,7 +107,7 @@ extension LocalDirector {
 }
 
 extension LocalDirector {
-    func suggestions(_ direction: Direction, edit: PrintEdit, recent: [[Int]]) -> [[Int]] {
-        direction.remixes(for: edit, avoiding: recent)
+    func suggestions(_ direction: Direction, edit: PrintEdit, recent: [[Int]], checked: ProofReview? = nil) -> [[Int]] {
+        direction.remixes(for: edit, avoiding: recent, checked: checked)
     }
 }

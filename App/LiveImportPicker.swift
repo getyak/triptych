@@ -208,7 +208,7 @@ private struct AddingPhotos: View {
                     let report = try await ImportStore.enqueue(
                         providers: providers, layout: addition.snapshot.session.current.layout,
                         extending: addition.active, prepare: { try await addition.prepare(id: $0, pairs: $1) },
-                        progress: { checked = $0 })
+                        rollback: { await addition.files.forget($0) }, progress: { checked = $0 })
                     completion(.success(report.id))
                 } catch is CancellationError { completion(nil) }
                 catch { completion(.failure(error)) }

@@ -139,6 +139,18 @@ extension ProofReviewTests {
         let next = try #require(ProofReview(image: plain, panels: panels, coverage: [1]))
         #expect(first.dividedSlots == [0])
         #expect(next.improves(first))
+        let board = try Direction(shots: (0..<5).map { i in
+            Moment(peak: 1.2, duration: 3, cover: nil, protectedArea: nil, hasAudio: true,
+                   score: i == 0 ? 9_500 : 7_000, people: false, brightness: 118, fingerprint: UInt64(i))
+        })
+        var session = try PrintSession(order: [.triptych: [0,1,2], .hero: [0,1,2], .best: [0], .contact: [0,1,2]], count: 5)
+        let checked = try #require(ProofReview(image: print, panels: [panels[0],panels[0],panels[0]],
+                                              coverage: [1,1,1]))
+        let options = board.remixes(for: session.current, checked: first)
+        #expect(!options.isEmpty && options.allSatisfy { !$0.contains(0) })
+        session.toggleLock(0)
+        #expect(board.remixes(for: session.current, checked: first).allSatisfy { $0.first == 0 })
+        #expect(!board.remixes(for: session.current, checked: checked).isEmpty)
     }
 
     @Test func cropAndRemixUndoTogetherAndDoNotMoveLockedOrManualPanels() throws {

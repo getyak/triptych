@@ -30,12 +30,14 @@ extension ImportStore {
     func collect(count: Int, layout: PrintLayout = .triptych,
                  extending roll: ImportedRoll? = nil,
                  prepare: (@Sendable (UUID, [LivePair]) async throws -> Void)? = nil,
+                 rollback: (@Sendable (UUID) async -> Void)? = nil,
                  progress: @MainActor @Sendable (Int) -> Void = { _ in },
                  stage: @Sendable (isolated ImportStore, Int, Int, URL) async throws -> IntakeFrame
     ) async throws -> IntakeReport {
         guard count > 0, count <= Journey.size.upperBound - (roll?.pairs.count ?? 0) else { throw IntakeError.count(count) }
         try Task.checkCancellation()
         let folder = try begin()
+        var preparedID: UUID?
         do {
             var frames = try roll.map { try seed($0, into: folder) } ?? []
             var duplicates = 0
@@ -75,11 +77,13 @@ extension ImportStore {
             }
             if let prepare {
                 guard let id = UUID(uuidString: folder.lastPathComponent) else { throw IntakeError.storage }
+                preparedID = id
                 try await prepare(id, staged(frames, in: folder))
             }
             let id = try commit(folder, frames: frames, layout: layout)
             return IntakeReport(id: id, count: frames.count, skipped: count - retained.count)
         } catch {
+            if let preparedID { await rollback?(preparedID) }
             try? abandon(folder)
             if Task.isCancelled { throw CancellationError() }
             throw error

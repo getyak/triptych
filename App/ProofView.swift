@@ -60,7 +60,7 @@ struct ProofView: View {
     @State private var pressing = false
     @GestureState private var touching = false
 
-    private var interactive: Bool { !room.saving && !room.closing && !room.pending }
+    private var interactive: Bool { !room.remixPending && !room.saving && !room.closing && !room.pending }
     private var controls: Bool { !room.focused || voiceOver || switchControl || type.isAccessibilitySize }
     private var immersivePlayback: Bool {
         room.playing && !voiceOver && !switchControl && !type.isAccessibilitySize

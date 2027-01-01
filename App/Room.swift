@@ -24,6 +24,9 @@ final class Room {
     private var recentBoards: [[Int]] = []
     private var appendNotice: (id: UUID, previous: Int)?
     private(set) var comparing = false
+    private var unconfirmedOrigin: Draft?
+    var remixPending: Bool { unconfirmedOrigin != nil }
+
     var canAdd: Bool { !recordingPin && count < Journey.size.upperBound && !busy && !planning && !pending && !saving && !closing }
 
     func addPhotos(slot: Int? = nil) {
@@ -51,7 +54,7 @@ final class Room {
         playing = false
         Task {
             defer { planning = false }
-            let plans = await director.suggestions(direction, edit: edit, recent: recentBoards)
+            let plans = await director.suggestions(direction, edit: edit, recent: recentBoards, checked: review)
             guard stamp == revision, !busy, !saving, !pending, !closing, !picker, foreground, self.edit == edit else { return }
             if onlyIfBetter {
                 develop(review: ReviewRequest(origin: draft, alternatives: plans))
@@ -224,6 +227,17 @@ final class Room {
         guard !foreground, !closing, !saving, busy else { return }
         revision = UUID()
         work?.cancel()
+        if let original = unconfirmedOrigin, let roll {
+            // Fence an in-flight draft write before allowing resume to render.
+            unconfirmedOrigin = nil
+            draft = original
+            previewRecipe = nil
+            let prior = work
+            work = Task {
+                await prior?.value
+                try? await files.record(original, id: roll.id)
+            }
+        }
         busy = false
         releasePreviews()
         light.pause()
@@ -401,7 +415,7 @@ final class Room {
     }
 
     private func change(restoring slot: Int?, review: ReviewRequest? = nil, _ body: (inout PrintSession) -> Void) {
-        guard !recordingPin, !saving, !closing, !pending, let previous = edit else { return }
+        guard !remixPending, !recordingPin, !saving, !closing, !pending, let previous = edit else { return }
         guard var updated = draft else { return }
         body(&updated.session)
         draft = updated
@@ -535,6 +549,7 @@ final class Room {
                                  review: review, improvedFrom: improvedFrom)
         }
         let fallback = previous
+        unconfirmedOrigin = fallback == nil ? nil : request?.origin
         let old = folder
         folder = nil
         playing = false
@@ -638,6 +653,7 @@ final class Room {
                     guard revision == id else { return }
                 }
                 if accepted { Task { await files.discard(result, in: directory) } }
+                unconfirmedOrigin = nil
                 folder = directory
                 if !accepted {
                     review = assessment
@@ -672,6 +688,7 @@ final class Room {
                 await files.retire(building)
                 guard revision == id else { return }
                 comparing = false
+                unconfirmedOrigin = nil
                 if let fallback, let request {
                     self.draft = request.origin
                     folder = fallback.folder
@@ -821,6 +838,11 @@ final class Room {
     func finish(switchingTo next: UUID? = nil) {
         guard !saving, !closing, let roll else { return }
         closing = true
+        if let original = unconfirmedOrigin {
+            draft = original
+            unconfirmedOrigin = nil
+            previewRecipe = nil
+        }
         let match = previewSaved
         let image = next != nil && match != nil ? preview : nil
         let mood = match != nil ? edit?.mood : nil

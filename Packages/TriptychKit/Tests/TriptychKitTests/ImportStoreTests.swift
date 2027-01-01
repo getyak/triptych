@@ -347,3 +347,30 @@ private let intake = (0..<3).map { IntakeFrame(identifier: "mock-\($0)", stillTy
         #expect(try await store.pending() == [added.id])
     }
 }
+
+@Test func remixCancelledPublicationRemovesOnlyTheNewEditRecord() async throws {
+    try await withInbox { root in
+        let store = ImportStore(root: root)
+        let batch = try await populate(store)
+        try await store.commit(batch, frames: intake)
+        let original = try #require(try await store.claim())
+        let old = root.appending(path: original.id.uuidString + ".json")
+        try Data([1]).write(to: old)
+        await #expect(throws: CancellationError.self) {
+            _ = try await store.collect(count: 1, extending: original, prepare: { id, _ in
+                try Data([2]).write(to: root.appending(path: id.uuidString + ".json"))
+                throw CancellationError()
+            }, rollback: { id in
+                try? FileManager.default.removeItem(at: root.appending(path: id.uuidString + ".json"))
+            }) { _,_,slot,folder in
+                for ext in ["mov","jpg"] {
+                    try Data([3]).write(to: folder.appending(path: "\(slot).\(ext)"))
+                }
+                return IntakeFrame(identifier: "fourth", stillType: .jpg)
+            }
+        }
+        let names = try FileManager.default.contentsOfDirectory(atPath: root.path)
+        #expect(names.filter { $0.hasSuffix(".json") } == [old.lastPathComponent])
+        #expect(try await store.pending().isEmpty)
+    }
+}

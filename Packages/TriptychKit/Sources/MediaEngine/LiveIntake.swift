@@ -27,8 +27,10 @@ extension ImportStore {
                                layout: PrintLayout = .triptych,
                                extending roll: ImportedRoll? = nil,
                                prepare: (@Sendable (UUID, [LivePair]) async throws -> Void)? = nil,
+                               rollback: (@Sendable (UUID) async -> Void)? = nil,
                                progress: @escaping @MainActor @Sendable (Int) -> Void) async throws -> IntakeReport {
-        try await ImportStore().ingest(count: providers.count, layout: layout, extending: roll, prepare: prepare, progress: progress) { index in
+        try await ImportStore().ingest(count: providers.count, layout: layout, extending: roll, prepare: prepare,
+                                       rollback: rollback, progress: progress) { index in
             let provider = providers[index]
             switch representation(of: provider) {
             case .live: break
@@ -63,9 +65,11 @@ extension ImportStore {
     private func ingest(count: Int, layout: PrintLayout,
                         extending roll: ImportedRoll? = nil,
                         prepare: (@Sendable (UUID, [LivePair]) async throws -> Void)? = nil,
+                        rollback: (@Sendable (UUID) async -> Void)? = nil,
                         progress: @MainActor @Sendable (Int) -> Void,
                         load: @MainActor @Sendable (Int) async throws -> PHLivePhoto) async throws -> IntakeReport {
-        try await collect(count: count, layout: layout, extending: roll, prepare: prepare, progress: progress) { store, source, slot, folder in
+        try await collect(count: count, layout: layout, extending: roll, prepare: prepare,
+                                       rollback: rollback, progress: progress) { store, source, slot, folder in
             let photo = try await load(source)
             try Task.checkCancellation()
             return try await store.stage(photo, index: slot, in: folder)

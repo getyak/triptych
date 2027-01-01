@@ -173,6 +173,7 @@ struct FrameFeatures {
         let drift: Int
         let action: Int
         let horizontal: Int
+        var subject: CGRect? = nil
 
         // Preserve the original peak scoring for old and new drafts alike.
         var score: Int { max(0, 95 - abs(action - 15) * 3 - drift) }
@@ -209,7 +210,34 @@ struct FrameFeatures {
         let action = max(0, residual / 144 - drift)
         let direction = drift <= 16 && (6...55).contains(action)
             ? horizontalDirection(from: prior, camera: offset, baseline: residual) : 0
-        return Movement(drift: drift, action: action, horizontal: direction)
+        var movement = Movement(drift: drift, action: action, horizontal: direction)
+        // Local motion can be outside the central scoring region. Discard
+        // global motion, low contrast noise and isolated flickering pixels.
+        if drift <= 12 {
+            var columns = [Int](repeating: 0, count: 12)
+            var rows = columns
+            for y in stride(from: 4, to: 92, by: 2) {
+                for x in stride(from: 4, to: 92, by: 2) {
+                    let i = y * width + x
+                    if abs(Int(luma[i]) - Int(prior.luma[i + offset])) > 22 + drift * 2 {
+                        columns[x / 8] += 1
+                        rows[y / 8] += 1
+                    }
+                }
+            }
+            let total = rows.reduce(0,+)
+            if (32...540).contains(total) {
+                func span(_ histogram: [Int]) -> (CGFloat, CGFloat) {
+                    var lo = 0, hi = 11, n = 0, m = 0
+                    while n + histogram[lo] < total / 10 { n += histogram[lo]; lo += 1 }
+                    while m + histogram[hi] < total / 10 { m += histogram[hi]; hi -= 1 }
+                    return (CGFloat(lo) / 12, CGFloat(hi - lo + 1) / 12)
+                }
+                let (x,w) = span(columns), (y,h) = span(rows)
+                if w*h <= 0.32 { movement.subject = CGRect(x: x, y: y, width: w, height: h) }
+            }
+        }
+        return movement
     }
 
     /// Compare the center after camera compensation. Keep the direction

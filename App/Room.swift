@@ -17,6 +17,60 @@ final class Room {
     private let renderer = DarkroomRenderer()
     let dial = Dial()
     private var roll: ImportedRoll?
+    private(set) var review: ProofReview?
+    private(set) var improvedFrom: Int?
+    private(set) var planning = false
+    private(set) var recordingPin = false
+    private var recentBoards: [[Int]] = []
+    private var appendNotice: (id: UUID, previous: Int)?
+    private(set) var comparing = false
+    private var unconfirmedOrigin: Draft?
+    var remixPending: Bool { unconfirmedOrigin != nil }
+
+    var canAdd: Bool { !recordingPin && count < Journey.size.upperBound && !busy && !planning && !pending && !saving && !closing }
+
+    func addPhotos(slot: Int? = nil) {
+        guard !picker, canAdd, let roll, let draft, let edit else { return }
+        if let slot, !edit.indices.indices.contains(slot) || edit.locks.contains(slot) { return }
+        focused = false
+        playing = false
+        importRequest = ImportRequest(scope: nil, layout: edit.layout,
+                                      addition: RollAddition(active: roll, snapshot: draft, files: files, slot: slot))
+    }
+
+    func toggleLock(_ slot: Int) {
+        guard !busy, !planning else { return }
+        change { $0.toggleLock(slot) }
+    }
+
+    func remix(onlyIfBetter: Bool = false) {
+        guard let direction, let draft, let edit, !recordingPin, !busy, !planning, !saving, !pending, !closing, !picker else { return }
+        guard edit.locks.count < edit.indices.count else {
+            alert = "画面都已锁定。轻点一格解锁后再搭配。"
+            return
+        }
+        let stamp = revision
+        planning = true
+        playing = false
+        Task {
+            defer { planning = false }
+            let plans = await director.suggestions(direction, edit: edit, recent: recentBoards, checked: review)
+            guard stamp == revision, !busy, !saving, !pending, !closing, !picker, foreground, self.edit == edit else { return }
+            if onlyIfBetter {
+                develop(review: ReviewRequest(origin: draft, alternatives: plans))
+                return
+            }
+            guard let first = plans.first else {
+                alert = "没有其他可用画面。请加照片，或解锁另一格来交换位置。"
+                return
+            }
+            recentBoards.insert(edit.indices, at: 0)
+            recentBoards = Array(recentBoards.prefix(6))
+            let request = ReviewRequest(origin: draft, alternatives: Array(plans.dropFirst()))
+            change(restoring: nil, review: request) { $0.remix(first) }
+        }
+    }
+
     private var preference: MoodPreference?
     private(set) var updatingPreference = false
     var learnsMood: Bool { preference != nil }
@@ -38,6 +92,18 @@ final class Room {
     private var foreground = false
     private var revision = UUID()
     private var work: Task<Void, Never>?
+    private struct LastPrint {
+        let folder: URL
+        let pair: LivePair
+        let photo: PHLivePhoto
+        let preview: CGImage
+        let recipe: PrintRecipe
+        let frames: [CGRect]
+        let exposures: [Exposure]
+        let review: ProofReview?
+        let improvedFrom: Int?
+    }
+
     private var folder: URL?
     private var pair: LivePair?
     private var previewRecipe: PrintRecipe?
@@ -161,6 +227,17 @@ final class Room {
         guard !foreground, !closing, !saving, busy else { return }
         revision = UUID()
         work?.cancel()
+        if let original = unconfirmedOrigin, let roll {
+            // Fence an in-flight draft write before allowing resume to render.
+            unconfirmedOrigin = nil
+            draft = original
+            previewRecipe = nil
+            let prior = work
+            work = Task {
+                await prior?.value
+                try? await files.record(original, id: roll.id)
+            }
+        }
         busy = false
         releasePreviews()
         light.pause()
@@ -204,10 +281,11 @@ final class Room {
     }
 
     func picked(_ result: Result<UUID, Error>?) {
-        guard picker else { return }
+        guard let request = importRequest else { return }
         importRequest = nil
         switch result {
         case .success(let id):
+            if let addition = request.addition { appendNotice = (id, addition.active.pairs.count) }
             if roll == nil { load(preferred: id) }
             else { finish(switchingTo: id) }
         case .failure(let error): notify(error)
@@ -296,7 +374,9 @@ final class Room {
                     draft = Draft(session: initial, colorPlan: colors)
                 }
                 direction = result
-                develop(first: true)
+                let auto = stored == nil && initial.current.layout == .triptych
+                let review = auto ? draft.map { ReviewRequest(origin: $0, alternatives: Array(result.triptychOptions.dropFirst())) } : nil
+                develop(first: true, review: review)
             } catch {
                 guard id == revision else { return }
                 if !foreground { suspend(); return }
@@ -334,13 +414,27 @@ final class Room {
         change(restoring: nil, body)
     }
 
-    private func change(restoring slot: Int?, _ body: (inout PrintSession) -> Void) {
-        guard !saving, !closing, !pending, let previous = edit else { return }
+    private func change(restoring slot: Int?, review: ReviewRequest? = nil, _ body: (inout PrintSession) -> Void) {
+        guard !remixPending, !recordingPin, !saving, !closing, !pending, let previous = edit else { return }
         guard var updated = draft else { return }
         body(&updated.session)
         draft = updated
         let next = updated.session.current
         guard next != previous else { return }
+        // A pin changes editing intent, not the film. Avoid a full encode
+        // and leave the previous Live Photo and save receipt available.
+        if previous.locks != next.locks, previous.printed == next.printed, !busy, let roll {
+            displayedEdit = next
+            recordingPin = true
+            let prior = work
+            work = Task {
+                defer { recordingPin = false }
+                await prior?.value
+                do { try await files.record(updated, id: roll.id) }
+                catch { alert = "未能记录锁定状态，请解锁并检查可用空间。" }
+            }
+            return
+        }
         dial.cancelPending()
         if next.layout != previous.layout { dial.fire(.latch) }
         else if next.mood != previous.mood { dial.settle(automatic: next.mood == .automatic) }
@@ -350,28 +444,25 @@ final class Room {
         let replacement = sameLayout && next.indices != previous.indices
         let reframed = sameLayout && (next.peaks != previous.peaks ||
             next.indices.indices.contains { next.crop(slot: $0) != previous.crop(slot: $0) })
-        develop(onPreview: replacement ? .shutter : reframed ? .latch : nil, restoring: slot)
+        develop(onPreview: replacement ? .shutter : reframed ? .latch : nil, restoring: slot, review: review)
     }
 
     func replace(_ slot: Int) {
-        guard let edit, let direction, edit.indices.indices.contains(slot) else { return }
-        let choices = direction.alternatives(for: edit.indices[slot])
-        var changed = false
-        change { changed = $0.replace(slot: slot, alternatives: choices) }
-        if !changed { adjusting = slot }
+        guard let next = candidates(for: slot, all: false).dropFirst().first else {
+            alert = "没有可替换的推荐。可查看全部底片或加照片。"
+            return
+        }
+        choose(next, slot: slot)
     }
 
-    func candidates(for slot: Int) -> [Int] {
+    func candidates(for slot: Int, all: Bool) -> [Int] {
         guard let edit, let direction, edit.indices.indices.contains(slot) else { return [] }
-        let index = edit.indices[slot]
-        return ([index] + direction.alternatives(for: index).filter {
-            edit.layout == .contact || !edit.indices.contains($0)
-        }).sorted()
+        if all { return Array(direction.shots.indices) }
+        return [edit.indices[slot]] + direction.recommendations(for: edit, slot: slot).prefix(5)
     }
 
     func choose(_ candidate: Int, slot: Int) {
-        guard candidates(for: slot).contains(candidate) else { return }
-        change { _ = $0.replace(slot: slot, alternatives: [candidate]) }
+        change { _ = $0.choose(candidate, slot: slot) }
     }
 
     func strip(for slot: Int, scale: FrameStripScale) async throws -> [CGImage] {
@@ -441,7 +532,7 @@ final class Room {
         change { $0.setPeak(seconds, slot: slot, duration: duration) }
     }
 
-    private func develop(first: Bool = false, onPreview: Dial.Pulse? = nil, restoring slot: Int? = nil) {
+    private func develop(first: Bool = false, onPreview: Dial.Pulse? = nil, restoring slot: Int? = nil, review request: ReviewRequest? = nil) {
         guard let direction, let draft, let roll else { return }
         let edit = draft.session.current
         let audio = hasSound ? soundSlot : nil
@@ -449,6 +540,16 @@ final class Room {
         revision = id
         let prior = work
         if !first { prior?.cancel() }
+        // A deliberate remix is speculative until its new pair passes preflight.
+        // The last known good print can be restored without a second render.
+        var previous: LastPrint?
+        if !first, request != nil, let folder, let pair, let live, let preview, let previewRecipe {
+            previous = LastPrint(folder: folder, pair: pair, photo: live, preview: preview,
+                                 recipe: previewRecipe, frames: displayedPanels, exposures: displayedExposures,
+                                 review: review, improvedFrom: improvedFrom)
+        }
+        let fallback = previous
+        unconfirmedOrigin = fallback == nil ? nil : request?.origin
         let old = folder
         folder = nil
         playing = false
@@ -460,17 +561,25 @@ final class Room {
         #if DEBUG
         if !first { measurements.start(.edit) }
         #endif
+        review = nil
+        improvedFrom = nil
+        comparing = false
         retrying = false
         progress = first ? 50 : 0
         busy = true
         failure = nil
         work = Task {
             await prior?.value
-            await files.retire(old)
+            if fallback == nil { await files.retire(old) }
+            defer {
+                if let fallback, folder != fallback.folder {
+                    Task { await files.retire(fallback.folder) }
+                }
+            }
             var building: URL?
             do {
                 // Serialize checkpoints as well as renders. An interrupted edit still survives suspension.
-                try await files.record(draft, id: roll.id)
+                if fallback == nil { try await files.record(draft, id: roll.id) }
                 try Task.checkCancellation()
                 if !first { try await Task.sleep(for: .milliseconds(65)) }
                 update(id, .aligning, 52)
@@ -520,9 +629,46 @@ final class Room {
                 let photo = try await library.preflight(result)
                 try Task.checkCancellation()
                 guard id == revision else { throw CancellationError() }
+                let assessment = await plan.assess(result, edit: edit, direction: direction)
+                try Task.checkCancellation()
+                guard id == revision else { return }
+                var accepted = false
+                if let request, let assessment, foreground, !retrying, !ProcessInfo.processInfo.isLowPowerModeEnabled {
+                    comparing = true
+                    if let better = try? await director.challenger(request: request, baseline: draft, plan: plan,
+                                                                  original: assessment, pairs: roll.pairs,
+                                                                  direction: direction, renderer: renderer) {
+                        try Task.checkCancellation()
+                        guard id == revision else { return }
+                        accepted = await improve(better, original: assessment, direction: direction,
+                                                 id: id, roll: roll, directory: directory)
+                    }
+                    try Task.checkCancellation()
+                    guard id == revision else { return }
+                    comparing = false
+                }
+                if !accepted, fallback != nil {
+                    try await files.record(draft, id: roll.id)
+                    try Task.checkCancellation()
+                    guard revision == id else { return }
+                }
+                if accepted { Task { await files.discard(result, in: directory) } }
+                unconfirmedOrigin = nil
                 folder = directory
-                pair = result
-                live = photo
+                if !accepted {
+                    review = assessment
+                    pair = result
+                    live = photo
+                }
+                if let notice = appendNotice, notice.id == roll.id {
+                    frameNotice = "已加入 " + String(roll.pairs.count - notice.previous) + " 张 · 共 " + String(roll.pairs.count) + " 张"
+                    appendNotice = nil
+                } else if accepted {
+                    frameNotice = "已优化搭配，可撤销"
+                } else if request != nil && !first && request?.origin.session.current == edit {
+                    frameNotice = assessment == nil || ProcessInfo.processInfo.isLowPowerModeEnabled || retrying
+                        ? "保留原版，暂未比较其他方案" : "已检查搭配，保留原版"
+                }
                 if foreground, let slot, edit.indices.indices.contains(slot) {
                     let index = edit.indices[slot]
                     let time = edit.peaks[index] ?? direction.shots[index].peak
@@ -541,6 +687,29 @@ final class Room {
             } catch {
                 await files.retire(building)
                 guard revision == id else { return }
+                comparing = false
+                unconfirmedOrigin = nil
+                if let fallback, let request {
+                    self.draft = request.origin
+                    folder = fallback.folder
+                    pair = fallback.pair
+                    live = fallback.photo
+                    preview = fallback.preview
+                    previewRecipe = fallback.recipe
+                    displayedEdit = request.origin.session.current
+                    displayedPanels = fallback.frames
+                    displayedExposures = fallback.exposures
+                    review = fallback.review
+                    improvedFrom = fallback.improvedFrom
+                    busy = false
+                    endGrace()
+                    light.end(.failed)
+                    #if DEBUG
+                    measurements.finish(complete: false)
+                    #endif
+                    alert = "这次搭配未能完成，已保留原版。可以换一组或手动换片。"
+                    return
+                }
                 if !foreground { suspend(); return }
                 busy = false
                 endGrace()
@@ -574,8 +743,44 @@ final class Room {
         }
     }
 
+    /// The first pair remains available until a second encoded cover wins.
+    private func improve(_ option: ReviewedPrint, original: ProofReview, direction: Direction,
+                         id: UUID, roll: ImportedRoll, directory: URL) async -> Bool {
+        let edit = option.draft.session.current
+        let lead = edit.layout == .triptych ? 1 : 0
+        let audio = !edit.muted && direction.shots[edit.indices[lead]].hasAudio ? lead : nil
+        do {
+            let result = try await renderer.render(option.plan, mood: edit.mood, audioIndex: audio,
+                                                   directory: directory, progress: { _ in })
+            var keep = false
+            defer {
+                if !keep { Task { await files.discard(result, in: directory) } }
+            }
+            try Task.checkCancellation()
+            guard revision == id, let assessment = await option.plan.assess(result, edit: edit, direction: direction),
+                  revision == id, assessment.improves(original) else { return false }
+            let photo = try await library.preflight(result)
+            try Task.checkCancellation()
+            guard revision == id else { return false }
+            try await files.record(option.draft, id: roll.id)
+            guard revision == id, !Task.isCancelled else { return false }
+            keep = true
+            draft = option.draft
+            displayedEdit = edit
+            displayedPanels = option.plan.frames
+            displayedExposures = option.plan.exposures
+            previewRecipe = option.recipe
+            preview = option.preview
+            pair = result
+            live = photo
+            review = assessment
+            improvedFrom = original.score
+            return true
+        } catch { return false }
+    }
+
     func save() {
-        guard !saving, !saved, !pending, !busy, !closing, live != nil,
+        guard !recordingPin, !saving, !saved, !pending, !busy, !closing, live != nil,
               let pair, let roll, let recipe = previewRecipe,
               var copy = draft else { return }
         playing = false
@@ -633,6 +838,11 @@ final class Room {
     func finish(switchingTo next: UUID? = nil) {
         guard !saving, !closing, let roll else { return }
         closing = true
+        if let original = unconfirmedOrigin {
+            draft = original
+            unconfirmedOrigin = nil
+            previewRecipe = nil
+        }
         let match = previewSaved
         let image = next != nil && match != nil ? preview : nil
         let mood = match != nil ? edit?.mood : nil
@@ -674,6 +884,9 @@ final class Room {
                 await files.retire(folder)
                 folder = nil
                 direction = nil
+                recentBoards = []
+                review = nil
+                improvedFrom = nil
                 draft = nil
                 recentRolls.removeAll { $0.id == roll.id || $0.id == replacement?.id }
                 if replacement != nil {

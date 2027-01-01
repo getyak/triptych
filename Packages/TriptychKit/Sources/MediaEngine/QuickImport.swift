@@ -28,16 +28,21 @@ extension ImportStore {
     /// Only item-scoped media failures may be skipped. The database sees one
     /// complete roll or nothing. A supplement must revalidate the retained items.
     func collect(count: Int, layout: PrintLayout = .triptych,
+                 extending roll: ImportedRoll? = nil,
+                 prepare: (@Sendable (UUID, [LivePair]) async throws -> Void)? = nil,
+                 rollback: (@Sendable (UUID) async -> Void)? = nil,
                  progress: @MainActor @Sendable (Int) -> Void = { _ in },
                  stage: @Sendable (isolated ImportStore, Int, Int, URL) async throws -> IntakeFrame
     ) async throws -> IntakeReport {
-        guard (1...Journey.size.upperBound).contains(count) else { throw IntakeError.count(count) }
+        guard count > 0, count <= Journey.size.upperBound - (roll?.pairs.count ?? 0) else { throw IntakeError.count(count) }
         try Task.checkCancellation()
         let folder = try begin()
+        var preparedID: UUID?
         do {
-            var frames: [IntakeFrame] = []
+            var frames = try roll.map { try seed($0, into: folder) } ?? []
+            var duplicates = 0
             var retained: [Int] = []
-            var seen: Set<String> = []
+            var seen = Set(frames.map(\.identifier))
             for source in 0..<count {
                 try Task.checkCancellation()
                 let slot = frames.count
@@ -47,7 +52,7 @@ extension ImportStore {
                     if seen.insert(frame.identifier).inserted {
                         frames.append(frame)
                         retained.append(source)
-                    }
+                    } else { duplicates += 1 }
                 } catch let issue as IntakeError {
                     switch issue {
                     case .stillOnly, .incomplete, .unavailable, .shortVideo, .unreadableVideo: break
@@ -67,9 +72,18 @@ extension ImportStore {
             }
             try Task.checkCancellation()
             guard Journey.size.contains(frames.count) else { throw IntakeShortfall(retained: retained) }
+            if roll != nil && retained.isEmpty {
+                throw duplicates == count ? IntakeError.duplicate : IntakeError.noUsableLive
+            }
+            if let prepare {
+                guard let id = UUID(uuidString: folder.lastPathComponent) else { throw IntakeError.storage }
+                preparedID = id
+                try await prepare(id, staged(frames, in: folder))
+            }
             let id = try commit(folder, frames: frames, layout: layout)
-            return IntakeReport(id: id, count: frames.count, skipped: count - frames.count)
+            return IntakeReport(id: id, count: frames.count, skipped: count - retained.count)
         } catch {
+            if let preparedID { await rollback?(preparedID) }
             try? abandon(folder)
             if Task.isCancelled { throw CancellationError() }
             throw error

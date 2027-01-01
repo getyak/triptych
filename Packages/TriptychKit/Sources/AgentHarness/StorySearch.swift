@@ -1,4 +1,5 @@
 import Foundation
+import MediaEngine
 
 /// A roll is immutable. Search only among distinct source slots and never
 /// change a selected PTS to manufacture a motion beat.
@@ -127,7 +128,8 @@ struct StorySearch {
         }
         let timing = (margin * 2 + beat) / 3
         let tone = 10_000 - max(a.colorDistance(b), b.colorDistance(c), a.colorDistance(c))
-        let quality = (a.score + b.score + c.score) / 3
+        let nested = [a,b,c].filter(\.divided).count
+        let quality = max(0, (a.score + b.score + c.score) / 3 - 2_000 * nested)
         let total = 55 * quality + 15 * story + 12 * variety + 10 * timing + 8 * tone
         return Story(indices: ids, rhythm: rhythm, score: (total + 50) / 100,
                      sound: b.hasAudio ? (b.cues.sound ?? 0) : 0)
@@ -194,5 +196,92 @@ private extension Moment {
         if let a = cues.warmth, let b = other.cues.warmth { distance += abs(a - b) * 32 }
         if let a = cues.tint, let b = other.cues.tint { distance += abs(a - b) * 24 }
         return min(10_000, distance)
+    }
+}
+
+extension Direction {
+    /// Score substitutes against the panels that will remain on screen.
+    public func recommendations(for edit: PrintEdit, slot: Int) -> [Int] {
+        guard edit.indices.indices.contains(slot), !edit.locks.contains(slot),
+              edit.indices.allSatisfy(shots.indices.contains) else { return [] }
+        let rest = edit.indices.enumerated().compactMap { $0.offset == slot ? nil : $0.element }
+        var scores: [(index: Int, score: Int)] = []
+        for i in shots.indices where !edit.indices.contains(i) && shots[i].feasible {
+            scores.append((i, fit(i, alongside: rest, slot: slot, layout: edit.layout)))
+        }
+        scores.sort { a, b in
+            if a.score == b.score { return a.index < b.index }
+            return a.score > b.score
+        }
+        return scores.map(\.index)
+    }
+
+    private func fit(_ index: Int, alongside peers: [Int], slot: Int, layout: PrintLayout) -> Int {
+        let shot = shots[index]
+        let variety = peers.map { shot.variety(with: shots[$0]) }.min() ?? 10_000
+        let distance = peers.map { shot.colorDistance(shots[$0]) }.max() ?? 0
+        let lead = layout == .triptych ? 1 : 0
+        let focus = slot == lead && (shot.people || shot.detail || shot.active) ? 650 : 0
+        let opening = layout == .triptych && slot == 0 && shot.wide ? 450 : 0
+        let sound = slot == lead && shot.hasAudio ? 150 : 0
+        let merit = shot.score + variety / 3 - distance / 6 + focus + opening + sound
+        return shot.divided ? merit - 5_000 : merit
+    }
+
+    /// Bounded search across the entire roll, even for sources outside the
+    /// initial shortlist. Include locked anchors before filling the first hole.
+    public func remixes(for edit: PrintEdit, avoiding recent: [[Int]] = [],
+                        checked: ProofReview? = nil) -> [[Int]] {
+        let open = edit.indices.indices.filter { !edit.locks.contains($0) }
+        guard !open.isEmpty, edit.indices.allSatisfy(shots.indices.contains) else { return [] }
+        // A full-resolution rendered panel can reveal a divider missed in
+        // the small source thumbnail. Exclude that source, not just the slot.
+        let suspect = Set((checked?.dividedSlots ?? []).compactMap { slot in
+            edit.indices.indices.contains(slot) ? edit.indices[slot] : nil
+        })
+        let feasible = shots.indices.filter { shots[$0].feasible }
+        let pinned = Set(edit.locks.map { edit.indices[$0] })
+        let preferred = feasible.filter { pinned.contains($0) || (!suspect.contains($0) && !shots[$0].divided) }
+        let pool = preferred.count >= edit.indices.count ? preferred : feasible
+        let fresh = pool.contains { !edit.indices.contains($0) }
+        guard fresh || open.count > 1 else { return [] }
+        var seed = edit.indices
+        for slot in open { seed[slot] = -1 }
+        var beam: [(ids: [Int], rank: Int)] = [(seed, 0)]
+        for slot in open {
+            var next: [(ids: [Int], rank: Int)] = []
+            for (partial, rank) in beam {
+                let peers = partial.filter { $0 >= 0 }
+                for index in pool where !peers.contains(index) {
+                    var ids = partial
+                    ids[slot] = index
+                    var merit = fit(index, alongside: peers, slot: slot, layout: edit.layout)
+                    if !edit.indices.contains(index) { merit += 900 }
+                    if edit.indices[slot] == index { merit -= 240 }
+                    if slot == open.last {
+                        guard ids != edit.indices, !fresh || ids.contains(where: { !edit.indices.contains($0) })
+                        else { continue }
+                        if edit.layout == .triptych {
+                            merit += StorySearch.storyMerit(ids, shots)
+                        }
+                        if let position = recent.firstIndex(of: ids) { merit -= max(0, 8_000 - 1000 * position) }
+                    }
+                    next.append((ids, rank + merit))
+                }
+            }
+            next.sort { $0.rank == $1.rank ? $0.ids.lexicographicallyPrecedes($1.ids) : $0.rank > $1.rank }
+            beam = Array(next.prefix(24))
+        }
+        // Prefer another set of sources before offering alternate permutations.
+        var seen = Set<Set<Int>>()
+        let varied = beam.map(\.ids).filter { seen.insert(Set($0)).inserted }
+        let others = beam.map(\.ids).filter { !varied.contains($0) }
+        return Array((varied + others).prefix(3))
+    }
+}
+
+private extension StorySearch {
+    static func storyMerit(_ indices: [Int], _ shots: [Moment]) -> Int {
+        evaluate(indices, shots: shots).score * 2
     }
 }

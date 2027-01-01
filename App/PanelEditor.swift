@@ -16,6 +16,10 @@ struct PanelEditor: View {
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
     @State private var timeline = false
+    @State private var showAll = false
+    private var locked: Bool { edit.locks.contains(slot) }
+    private var allPhotos: Bool { showAll || room.count == edit.indices.count }
+
     @State private var previewTime: Double?
     @State private var checking: FrameChoice?
     @State private var unreadable = false
@@ -33,7 +37,7 @@ struct PanelEditor: View {
         room.displayedEdit == edit && room.displayedExposures.indices.contains(slot)
             && !room.closing && !room.saving && phase == .active
     }
-    private var candidates: [Int] { room.candidates(for: slot) }
+    private var candidates: [Int] { room.candidates(for: slot, all: allPhotos) }
     private var geometry: CropGeometry? {
         guard ready, let size = shot?.uprightSize else { return nil }
         let exposure = room.displayedExposures[slot]
@@ -84,7 +88,7 @@ struct PanelEditor: View {
             if state != .active { endHold(); previewTime = nil; settling = nil; checking = nil }
         }
         .onChange(of: edit) { _, _ in previewTime = nil; checking = nil; unreadable = false }
-        .onChange(of: slot) { _, _ in timeline = false; previewTime = nil; settling = nil; checking = nil }
+        .onChange(of: slot) { _, _ in timeline = false; showAll = false; previewTime = nil; settling = nil; checking = nil }
         .onChange(of: room.displayedEdit) { _, _ in settling = nil }
         .onDisappear { endHold() }
         .task(id: ProxyKey(slot: slot, edit: edit, ready: ready)) {
@@ -155,6 +159,14 @@ struct PanelEditor: View {
                 }.frame(minWidth: 44, minHeight: 44)
             }
             Spacer(minLength: 0)
+            Button { room.toggleLock(slot) } label: {
+                Image(systemName: locked ? "lock.fill" : "lock.open")
+                    .foregroundStyle(locked ? Darkroom.amber : Darkroom.paper)
+                    .frame(width: 44, height: 44)
+            }
+            .accessibilityLabel(locked ? "解锁这一格" : "锁定这一格")
+            .accessibilityIdentifier("panel.lock")
+            .disabled(!ready || room.busy || room.recordingPin)
             Menu {
                 Button("还原这格的建议", systemImage: "arrow.counterclockwise") {
                     room.change { $0.restorePanel(slot) }
@@ -309,6 +321,23 @@ struct PanelEditor: View {
         }
     }
 
+    @ViewBuilder private var sourceControls: some View {
+        if room.count > edit.indices.count {
+            Picker("候选照片", selection: $showAll) {
+                Text("推荐").tag(false)
+                Text("全部 · " + String(room.count)).tag(true)
+            }.pickerStyle(.segmented).frame(maxWidth: 220, minHeight: 44)
+        } else {
+            Text("全部 " + String(room.count) + " 张已入画").font(.subheadline)
+        }
+        Button { room.addPhotos(slot: slot) } label: {
+            Label(room.count < 30 ? "相册换入" : "已满 30 张", systemImage: "plus")
+                .font(.subheadline.weight(.medium)).frame(minHeight: 44)
+        }.disabled(!room.canAdd).foregroundStyle(Darkroom.amber)
+        .accessibilityHint("第一张新照片替换当前格，其余加入底片，原草稿会保留")
+        .accessibilityIdentifier("panel.add")
+    }
+
     private var tools: some View {
         VStack(spacing: 6) {
             HStack(spacing: 8) {
@@ -346,17 +375,25 @@ struct PanelEditor: View {
                             }
                         })
                     } else { Text("可调时间不足一帧，已保留当前时刻。").font(.footnote) }
-                } else if candidates.count > 1 {
-                    Alternatives(room: room, slot: slot, indices: candidates, selectedIndex: index)
+                } else if locked {
+                    Button("已锁定 · 点此解锁") { room.toggleLock(slot) }
+                        .frame(minHeight: 44).foregroundStyle(Darkroom.amber)
+                        .disabled(room.busy || room.recordingPin)
                 } else {
-                    Button("还原这格的建议") { room.change { $0.restorePanel(slot) } }
-                        .disabled(!override).foregroundStyle(Darkroom.amber).frame(minHeight: 44)
+                    VStack(spacing: 4) {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 8) { sourceControls }
+                            VStack(spacing: 4) { sourceControls }
+                        }
+                        Alternatives(room: room, slot: slot, indices: candidates, selectedIndex: index)
+                    }
                 }
             }.frame(minHeight: 52)
             Text(unreadable ? "读不到这一帧，已保留原时刻。请换一帧。" :
                 timeline ? "\(time.formatted(.number.precision(.fractionLength(2)))) 秒 · 更多菜单可逐帧微调" :
                 failed ? "预览暂不可用，可通过更多菜单调整位置" :
-                candidates.count > 1 ? "拖动或捏合取景 · 轻点底片换格" : "拖动或捏合画面调整取景")
+                locked ? "重新搭配会保留这一格" :
+                allPhotos ? "轻点换片 · 已入画的照片可对调" : "推荐与其他格相配的照片 · 轻点换片")
                 .font(.footnote).monospacedDigit().foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
         }
@@ -404,6 +441,8 @@ private struct Alternatives: View {
                 ForEach(keys, id: \.index) { key in
                     let i = key.index
                     let selected = selectedIndex == i
+                    let occupied = room.edit?.indices.firstIndex(of: i)
+                    let pinned = occupied.map { room.edit?.locks.contains($0) == true } ?? false
                     Button { room.choose(i, slot: slot) } label: {
                         ZStack {
                             if let image = thumbnails[key] {
@@ -413,11 +452,18 @@ private struct Alternatives: View {
                         .frame(width: 68, height: 48)
                         .background(Color.secondary.opacity(0.12))
                         .overlay { if selected { Rectangle().strokeBorder(Darkroom.amber, lineWidth: 2) } }
+                        .overlay(alignment: .bottomTrailing) {
+                            if let occupied, !selected {
+                                Image(systemName: pinned ? "lock.fill" : String(occupied + 1) + ".circle.fill")
+                                    .font(.caption).padding(3).background(.black.opacity(0.7))
+                            }
+                        }
                         .contentShape(Rectangle())
                     }
                     .accessibilityLabel("导入第 \(i + 1) 张")
                     .accessibilityAddTraits(selected ? .isSelected : [])
-                    .disabled(selected)
+                    .accessibilityHint(pinned ? "此照片已锁定" : occupied != nil ? "与当前格交换位置" : "换到当前格")
+                    .disabled(selected || pinned)
                 }
             }
             .scrollTargetLayout()

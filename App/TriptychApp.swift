@@ -274,9 +274,9 @@ struct QueueMenu: View {
                     .font(.subheadline.weight(.medium))
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
-                    .frame(minHeight: 44).contentShape(Capsule())
+                    .padding(.horizontal, 16).frame(minHeight: 48).contentShape(Rectangle())
             }
-            .buttonStyle(.glass)
+            .buttonStyle(.plain).filmGlass()
             .accessibilityLabel("回到上一组")
             .accessibilityValue(previous.spokenValue)
             .accessibilityHint("保留当前草稿，回到刚才的旅程")
@@ -285,9 +285,12 @@ struct QueueMenu: View {
                 choosing = true
             } label: {
                 Label(title, systemImage: "tray.full")
-                    .font(.subheadline.weight(.medium)).frame(minHeight: 44)
+                    .font(.subheadline.weight(.medium))
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 16).frame(minHeight: 48).contentShape(Rectangle())
             }
-            .buttonStyle(.glass)
+            .buttonStyle(.plain).filmGlass()
             .accessibilityLabel(room.count == 0 ? title : "保留草稿，切换旅程，另有 \(room.queued.count) 组")
             .popover(isPresented: $choosing) {
                 VStack(spacing: 0) {

@@ -838,11 +838,14 @@ private extension View {
         fixedSize().padding(.horizontal, compact ? 6 : 9).target()
             .frame(maxWidth: compact ? .infinity : nil).contentShape(Rectangle())
     }
-    func filmGlass() -> some View { modifier(FilmGlass()) }
     func printCaption() -> some View {
         padding(.horizontal, 12).padding(.vertical, 6)
             .background(Darkroom.canvas, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
     }
+}
+
+extension View {
+    func filmGlass() -> some View { modifier(FilmGlass()) }
 }
 
 private struct FilmGlass: ViewModifier {
@@ -853,6 +856,6 @@ private struct FilmGlass: ViewModifier {
             if opaque { content.background(Darkroom.canvas, in: Capsule()) }
             else { content.glassEffect(.regular, in: .capsule) }
         }
-        .overlay { if contrast == .increased { Capsule().stroke(.white, lineWidth: 1) } }
+        .overlay { if contrast == .increased { Capsule().stroke(.white, lineWidth: 1).allowsHitTesting(false) } }
     }
 }

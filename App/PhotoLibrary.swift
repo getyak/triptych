@@ -73,7 +73,7 @@ actor PhotoLibrary {
         return try await current(assets.object(at: assets.count - index - 1))
     }
 
-    func today(into inbox: ImportStore) async throws {
+    func today(into inbox: ImportStore) async throws -> UUID {
         let permission = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
         guard permission == .authorized || permission == .limited else { throw PhotoIssue.denied }
         let day = Calendar.current.dateInterval(of: .day, for: Date())
@@ -87,7 +87,7 @@ actor PhotoLibrary {
         guard Journey.size.contains(assets.count) else { throw PhotoIssue.insufficient(assets.count) }
         todayAssets = assets
         defer { todayAssets = nil }
-        try await inbox.enqueue(count: assets.count) { [self] index in
+        return try await inbox.enqueue(count: assets.count) { [self] index in
             try await loadToday(index)
         }
     }

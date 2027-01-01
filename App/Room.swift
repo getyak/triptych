@@ -54,6 +54,7 @@ final class Room {
     var focused = false
     var adjusting: Int?
     private(set) var queued: [UUID] = []
+    private(set) var previousRoll: UUID?
     private var query = UUID()
     private var grace: UIBackgroundTaskIdentifier = .invalid
     var count: Int { roll?.pairs.count ?? 0 }
@@ -137,16 +138,39 @@ final class Room {
         let stamp = UUID()
         query = stamp
         Task {
-            guard let ids = try? await inbox.pending(), stamp == query, roll != nil else { return }
+            guard let ids = try? await inbox.pending(), stamp == query else { return }
             queued = ids
             if !ids.isEmpty { focused = false }
         }
     }
 
-    func picked(_ result: Result<Void, Error>?) {
+    /// A suspended first render may need resuming even when the picker was
+    /// dismissed by a swipe and its delegate supplied no selection.
+    func pickerDismissed() {
+        guard foreground, !picker, roll != nil, failure == nil, live == nil else { return }
+        resume()
+    }
+
+    func openQueued(_ id: UUID) {
+        guard queued.contains(id), !picker, !saving, !closing else { return }
+        if roll == nil { load(preferred: id) }
+        else { finish(switchingTo: id) }
+    }
+
+    func chooseNext() {
+        guard roll != nil, !picker, !closing, !saving, !pending else { return }
+        playing = false
+        focused = false
+        picker = true
+    }
+
+    func picked(_ result: Result<UUID, Error>?) {
+        guard picker else { return }
         picker = false
         switch result {
-        case .success: load()
+        case .success(let id):
+            if roll == nil { load(preferred: id) }
+            else { finish(switchingTo: id) }
         case .failure(let error): notify(error)
         case nil: break
         }
@@ -192,16 +216,17 @@ final class Room {
                     started = true
                 }
                 try Task.checkCancellation()
-                if today { try await library.today(into: inbox) }
+                let target = today ? try await library.today(into: inbox) : preferred
                 try Task.checkCancellation()
                 if roll == nil {
                     let next: ImportedRoll?
-                    if let preferred { next = try await inbox.claim(id: preferred) }
+                    if let target { next = try await inbox.claim(id: target) }
                     else { next = try await inbox.claim() }
                     guard id == revision else {
                         if let next { try? await inbox.release(next, discard: false) }
                         return
                     }
+                    if target != nil, next == nil { throw IntakeError.lostLease }
                     roll = next
                 }
                 guard let roll else {
@@ -235,8 +260,10 @@ final class Room {
                 measurements.finish(complete: false)
                 #endif
                 light.end(.failed)
-                if roll == nil { notify(error) }
-                else {
+                if roll == nil {
+                    refreshQueue()
+                    notify(error)
+                } else {
                     switch error {
                     case DirectionFailure.coolingDown: failure = "手机温度偏高，稍后可以继续选片。"
                     case DirectionFailure.timedOut: failure = "选片时间过长，请稍后再试。"
@@ -305,9 +332,10 @@ final class Room {
         let index = current.indices[slot]
         session.setPeak(seconds, slot: slot, duration: direction.shots[index].duration)
         guard session.current.peaks[index] == seconds else { throw FilmError.invalidPlan }
-        let framing = try await director.reframed(direction, for: session.current, pairs: roll.pairs)
+        let detected = try await director.reframed(direction, for: session.current, pairs: roll.pairs)
         try Task.checkCancellation()
         guard revision == tag, edit == current, adjusting == slot else { throw CancellationError() }
+        let framing = draft.restoringFocus(in: detected, for: session.current)
         let (plan, _) = try await compose(session.current, framing: framing, pairs: roll.pairs, draft: draft)
         try Task.checkCancellation()
         guard revision == tag, edit == current, adjusting == slot else { throw CancellationError() }
@@ -356,9 +384,10 @@ final class Room {
                 try Task.checkCancellation()
                 if !first { try await Task.sleep(for: .milliseconds(65)) }
                 update(id, .aligning, 52)
-                let framing = try await director.reframed(direction, for: edit, pairs: roll.pairs)
+                let detected = try await director.reframed(direction, for: edit, pairs: roll.pairs)
                 try Task.checkCancellation()
                 guard id == revision else { return }
+                let framing = draft.restoringFocus(in: detected, for: edit)
                 let (plan, recipe) = try await compose(edit, framing: framing, pairs: roll.pairs, draft: draft)
                 try Task.checkCancellation()
                 guard revision == id else { return }
@@ -481,8 +510,14 @@ final class Room {
         Task {
             await work?.value
             do {
-                if next != nil, let draft { try await files.record(draft, id: roll.id) }
-                try await inbox.release(roll, discard: next == nil)
+                let replacement: ImportedRoll?
+                if let next {
+                    if let draft { try await files.record(draft, id: roll.id) }
+                    replacement = try await inbox.switchRoll(from: roll, to: next)
+                } else {
+                    try await inbox.release(roll, discard: true)
+                    replacement = nil
+                }
                 await renderer.clearPreview()
                 await director.clearFocusCache()
                 if next == nil { await files.forget(roll.id) }
@@ -497,17 +532,25 @@ final class Room {
                 folder = nil
                 direction = nil
                 draft = nil
-                self.roll = nil
+                previousRoll = replacement == nil ? nil : roll.id
+                self.roll = replacement
                 focused = false
                 adjusting = nil
                 failure = nil
                 busy = false
                 closing = false
-                if foreground { load(preferred: next) }
+                if foreground { load() }
             } catch {
                 busy = false
                 closing = false
-                failure = "未能更新本地草稿，请解锁并重试。"
+                if next != nil {
+                    refreshQueue()
+                    offerSettings = false
+                    alert = "暂时无法切换。这组草稿还在，请稍后重试。"
+                    if foreground, live == nil, failure == nil { resume() }
+                } else {
+                    failure = "未能更新本地草稿，请解锁并重试。"
+                }
             }
         }
     }

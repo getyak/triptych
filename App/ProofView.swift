@@ -53,6 +53,7 @@ struct ProofView: View {
     @State private var needsHint = true
     @State private var choosingLayout = false
     @State private var fullWidthPrint = false
+    @State private var printScroll = ScrollPosition(edge: .top)
     @State private var drag: CGFloat = 0
     @State private var entered = false
     @State private var pressing = false
@@ -166,6 +167,10 @@ struct ProofView: View {
                     }
                     .frame(minHeight: viewport.size.height)
                 }
+                .scrollPosition($printScroll)
+                .onChange(of: fullWidthPrint) { _, expanded in
+                    if !expanded { printScroll.scrollTo(edge: .top) }
+                }
                 .scrollBounceBehavior(.basedOnSize)
                 .clipped()
             }
@@ -223,15 +228,28 @@ struct ProofView: View {
                                 }.padding(.horizontal, compact ? 3 : 7)
                                 HStack(spacing: 3) {
                                     Image(systemName: room.playing ? "stop.fill" : "livephoto")
-                                    if !room.hasSound { Image(systemName: "speaker.slash.fill").font(.caption2) }
-                                }.font(.callout).padding(.horizontal, 4)
+                                    if !room.hasSound {
+                                        Image(systemName: "speaker.slash.fill")
+                                            .font(type.isAccessibilitySize ? .system(size: 17) : .caption2)
+                                    }
+                                }
+                                .font(type.isAccessibilitySize ? .system(size: 24) : .callout)
+                                .padding(.horizontal, 4)
                             }.target().frame(width: compact ? 66 : nil).contentShape(Rectangle())
                         }
                         .accessibilityLabel(room.playing ? "停止播放" : room.hasSound ? "播放有声实况" : "播放无声实况")
                     } else {
-                        HStack(spacing: 5) {
-                            if room.busy { ProgressView().controlSize(.small).tint(.white) }
-                            Text(room.busy ? "\(room.progress)%" : "预览").font(.caption.monospacedDigit())
+                        let progress = room.busy ? "\(room.progress)%" : "预览"
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 5) {
+                                if room.busy { ProgressView().controlSize(.small).tint(.white) }
+                                Text(progress).font(.caption.monospacedDigit())
+                            }
+                            if room.busy {
+                                ProgressView().tint(.white).accessibilityLabel(progress)
+                            } else {
+                                Image(systemName: "photo").accessibilityLabel(progress)
+                            }
                         }.padding(.horizontal, 7).frame(width: compact ? 66 : nil).frame(minHeight: 44)
                     }
                 }

@@ -332,9 +332,10 @@ final class Room {
         let index = current.indices[slot]
         session.setPeak(seconds, slot: slot, duration: direction.shots[index].duration)
         guard session.current.peaks[index] == seconds else { throw FilmError.invalidPlan }
-        let framing = try await director.reframed(direction, for: session.current, pairs: roll.pairs)
+        let detected = try await director.reframed(direction, for: session.current, pairs: roll.pairs)
         try Task.checkCancellation()
         guard revision == tag, edit == current, adjusting == slot else { throw CancellationError() }
+        let framing = draft.restoringFocus(in: detected, for: session.current)
         let (plan, _) = try await compose(session.current, framing: framing, pairs: roll.pairs, draft: draft)
         try Task.checkCancellation()
         guard revision == tag, edit == current, adjusting == slot else { throw CancellationError() }
@@ -383,9 +384,10 @@ final class Room {
                 try Task.checkCancellation()
                 if !first { try await Task.sleep(for: .milliseconds(65)) }
                 update(id, .aligning, 52)
-                let framing = try await director.reframed(direction, for: edit, pairs: roll.pairs)
+                let detected = try await director.reframed(direction, for: edit, pairs: roll.pairs)
                 try Task.checkCancellation()
                 guard id == revision else { return }
+                let framing = draft.restoringFocus(in: detected, for: edit)
                 let (plan, recipe) = try await compose(edit, framing: framing, pairs: roll.pairs, draft: draft)
                 try Task.checkCancellation()
                 guard revision == id else { return }

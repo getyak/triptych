@@ -93,6 +93,47 @@ import Testing
         #expect(session.current.peaks == [1: 1.3])
     }
 
+    @Test func returningToSavedRollRestoresTheActualCropInsteadOfIgnoringDifferences() throws {
+        let (base, direction) = try setup()
+        let area = CGRect(x: 0.241, y: 0.119, width: 0.497, height: 0.592)
+        let shifted = area.offsetBy(dx: 0, dy: 0.0002)
+        let first = direction.applyingFocus([(0, area, nil)])
+        let fresh = direction.applyingFocus([(0, shifted, nil)])
+        var draft = Draft(session: base)
+        let saved = try #require(PrintRecipe(base.current, in: first))
+        draft.pending = saved
+        draft.resolveSave(alreadySaved: true)
+        draft = try reopen(draft)
+        // The same source and time can receive a subpixel saliency change.
+        let changed = try #require(PrintRecipe(base.current, in: fresh))
+        #expect(!draft.isSaved(changed))
+        let restored = draft.restoringFocus(in: fresh, for: base.current)
+        #expect(restored.shots[0].focalArea == area)
+        #expect(fresh.shots[0].focalArea == shifted)
+        let returned = try #require(PrintRecipe(base.current, in: restored))
+        #expect(draft.isSaved(returned))
+
+        // New people outrank an older crop, including in the frame sheet.
+        let protected = fresh.applyingFocus([(0, nil, SubjectProtection.canvas)])
+        let safe = draft.restoringFocus(in: protected, for: base.current)
+        #expect(safe.shots[0].protectedArea == SubjectProtection.canvas)
+        #expect(safe.shots[0].focalArea == nil)
+        let changedPeople = try #require(PrintRecipe(base.current, in: safe))
+        #expect(!draft.isSaved(changedPeople))
+
+        // A manual frame, even at the same numerical time, has its own crop.
+        var manual = base
+        manual.setPeak(1.5, slot: 0, duration: 3)
+        let edited = draft.restoringFocus(in: fresh, for: manual.current)
+        #expect(edited.shots[0].focalArea == shifted)
+        manual = base
+        manual.setMood(.analog)
+        let tinted = draft.restoringFocus(in: fresh, for: manual.current)
+        #expect(tinted.shots[0].focalArea == area)
+        let tintedPrint = try #require(PrintRecipe(manual.current, in: tinted))
+        #expect(!draft.isSaved(tintedPrint))
+    }
+
     @Test func undoAfterSavingRetimedV8RestoresV7FramingWithoutClaimingASave() throws {
         let (session, direction) = try setup()
         let old = try #require(PrintRecipe(session.current, in: direction))

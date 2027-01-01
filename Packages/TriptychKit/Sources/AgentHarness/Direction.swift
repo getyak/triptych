@@ -212,6 +212,7 @@ public struct PrintRecipe: Sendable, Codable, Equatable {
     private let edit: PrintEdit
     private let frames: [Frame]
     private let recipeVersion: Int
+    private let filmProcess: FilmProcess?
     private let adjustedPanels: [CGRect]?
 
     /// Only a protected triptych with a portrait row can gain a different
@@ -227,8 +228,11 @@ public struct PrintRecipe: Sendable, Codable, Equatable {
             && edit.layout == other.edit.layout && edit.indices == other.edit.indices && frames == other.frames
     }
 
-    public init?(_ edit: PrintEdit, in direction: Direction, adjustedPanels: [CGRect]? = nil) {
+    public init?(_ edit: PrintEdit, in direction: Direction, adjustedPanels: [CGRect]? = nil,
+                 process: FilmProcess = .refined) {
         self.adjustedPanels = adjustedPanels
+        // Omit this key for earlier recipes and for grades with identical output.
+        self.filmProcess = process == .refined && (edit.mood == .clear || edit.mood == .night) ? process : nil
         guard edit.indices.allSatisfy(direction.shots.indices.contains) else { return nil }
         self.edit = edit
         self.frames = edit.indices.map { index in

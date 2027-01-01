@@ -27,7 +27,7 @@ final class FilmLab {
     }
 
     func image(_ sources: [CIImage], frames: [CGRect], exposures: [Exposure],
-               mood: Mood, phase: Int, halo: Bool, scale: CGFloat = 1) throws -> CIImage {
+               mood: Mood, process: FilmProcess = .refined, phase: Int, halo: Bool, scale: CGFloat = 1) throws -> CIImage {
         let size = CGAffineTransform(scaleX: scale, y: scale)
         let canvas = PrintGeometry.canvas.applying(size)
         var print = CIImage(color: CIColor(red: 0.006, green: 0.006, blue: 0.007)).cropped(to: canvas)
@@ -40,7 +40,7 @@ final class FilmLab {
                                                        focalArea: exposures[index].focalArea)
             let bounds = source.extent.applying(mapping).intersection(slot)
             let crop = source.clampedToExtent().transformed(by: mapping).cropped(to: bounds)
-            let layer = grade(crop, mood: mood, glow: halo, scale: scale).cropped(to: bounds)
+            let layer = grade(crop, mood: mood, process: process, glow: halo, scale: scale).cropped(to: bounds)
             print = layer.composited(over: print)
         }
         let strength: CGFloat = switch mood {
@@ -61,7 +61,7 @@ final class FilmLab {
         return print.cropped(to: canvas)
     }
 
-    private func grade(_ source: CIImage, mood: Mood, glow: Bool, scale: CGFloat) -> CIImage {
+    private func grade(_ source: CIImage, mood: Mood, process: FilmProcess, glow: Bool, scale: CGFloat) -> CIImage {
         let base: CIImage
         let saturation: Double
         let levels: [CGFloat]
@@ -71,9 +71,15 @@ final class FilmLab {
             return source
         case .clear:
             base = source
-            saturation = 0.80
-            levels = [0.045, 0.318, 0.586, 0.805, 0.989]
-            gains = (0.947, 1.022, 1.062)
+            if process == .original {
+                saturation = 0.80
+                levels = [0.045, 0.318, 0.586, 0.805, 0.989]
+                gains = (0.947, 1.022, 1.062)
+            } else {
+                saturation = 0.865
+                levels = [0.014, 0.288, 0.553, 0.801, 0.993]
+                gains = (0.964, 1.014, 1.044)
+            }
         case .analog:
             base = glow ? halation(source, scale: scale) : source
             saturation = 0.91
@@ -81,9 +87,15 @@ final class FilmLab {
             gains = (1.105, 1.003, 0.851)
         case .night:
             base = glow ? halation(source, scale: scale) : source
-            saturation = 0.71
-            levels = [0.015, 0.155, 0.406, 0.711, 0.952]
-            gains = (0.816, 0.974, 1.155)
+            if process == .original {
+                saturation = 0.71
+                levels = [0.015, 0.155, 0.406, 0.711, 0.952]
+                gains = (0.816, 0.974, 1.155)
+            } else {
+                saturation = 0.85
+                levels = [0.015, 0.185, 0.440, 0.738, 0.976]
+                gains = (0.847, 0.967, 1.136)
+            }
         case .monochrome:
             let mix = CIVector(x: 0.32, y: 0.59, z: 0.09, w: 0)
             base = source.applyingFilter("CIColorMatrix", parameters: [
@@ -96,13 +108,22 @@ final class FilmLab {
         let points = Dictionary(uniqueKeysWithValues: levels.enumerated().map { i, value in
             ("inputPoint\(i)", CIVector(x: CGFloat(i) / 4, y: value))
         })
-        return base.applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: saturation])
+        let toned = base.applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: saturation])
             .applyingFilter("CIToneCurve", parameters: points)
-            .applyingFilter("CIColorMatrix", parameters: [
-                "inputRVector": CIVector(x: gains.0, y: 0, z: 0, w: 0),
-                "inputGVector": CIVector(x: 0, y: gains.1, z: 0, w: 0),
-                "inputBVector": CIVector(x: 0, y: 0, z: gains.2, w: 0)
+        if mood == .night && process == .refined {
+            // Work in linear RGB. At low light the linear term keeps shadows
+            // cool. The quadratic term returns bright channels toward neutral.
+            return toned.applyingFilter("CIColorPolynomial", parameters: [
+                "inputRedCoefficients": CIVector(x: 0, y: gains.0, z: 0.172, w: 0),
+                "inputGreenCoefficients": CIVector(x: 0, y: gains.1, z: 0.023, w: 0),
+                "inputBlueCoefficients": CIVector(x: 0, y: gains.2, z: -0.147, w: 0)
             ])
+        }
+        return toned.applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": CIVector(x: gains.0, y: 0, z: 0, w: 0),
+            "inputGVector": CIVector(x: 0, y: gains.1, z: 0, w: 0),
+            "inputBVector": CIVector(x: 0, y: 0, z: gains.2, w: 0)
+        ])
     }
 
     /// Soften only the light that escapes a highlight. Clamp each strip before

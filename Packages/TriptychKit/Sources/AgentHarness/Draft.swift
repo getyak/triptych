@@ -7,6 +7,8 @@ public struct Draft: Codable, Sendable {
     private var saved: [PrintLayout: PrintRecipe] = [:]
     public var pending: PrintRecipe?
     private var priorWrite: Bool?
+    private var storedProcess: FilmProcess?
+    public var filmProcess: FilmProcess { storedProcess ?? .original }
 
     // Missing only on pre-migration drafts. An explicit empty list prevents
     // later unadjusted prints (also v7) from becoming legacy on each reopen.
@@ -14,6 +16,7 @@ public struct Draft: Codable, Sendable {
 
     public init(session: PrintSession) {
         self.session = session
+        self.storedProcess = .refined
     }
 
     public var needsConfirmation: Bool { pending != nil || priorWrite == true }
@@ -60,6 +63,7 @@ public struct Draft: Codable, Sendable {
         }
         let old = try decoder.decode(Legacy.self, from: data)
         var draft = Draft(session: old.session)
+        draft.storedProcess = nil
         draft.priorWrite = old.pending != nil
         return draft
     }

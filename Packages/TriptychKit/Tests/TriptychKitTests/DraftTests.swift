@@ -33,6 +33,49 @@ import Testing
         try Draft.restore(JSONEncoder().encode(value))
     }
 
+    @Test(arguments: [Mood.clear, .night])
+    func gradeIsPreservedAcrossReopenAndConfirmation(_ mood: Mood) throws {
+        let (base, direction) = try setup()
+        var session = base
+        session.setMood(mood)
+        let original = try #require(PrintRecipe(session.current, in: direction, process: .original))
+        let revised = try #require(PrintRecipe(session.current, in: direction, process: .refined))
+        #expect(original != revised)
+        #expect(original.matchesFraming(of: revised))
+
+        // The original wire format omitted the film process entirely.
+        let previous = PreviousDraft(session: session, saved: [.triptych: original], pending: original)
+        let data = try JSONEncoder().encode(previous)
+        #expect(!String(decoding: data, as: UTF8.self).contains("filmProcess"))
+        var old = try Draft.restore(data)
+        #expect(old.filmProcess == .original && old.needsConfirmation)
+        old.resolveSave(alreadySaved: true)
+        old = try reopen(old)
+        #expect(old.filmProcess == .original && old.isSaved(original))
+        #expect(!old.isSaved(revised))
+
+        var fresh = Draft(session: session)
+        fresh.pending = revised
+        fresh = try reopen(fresh)
+        #expect(fresh.filmProcess == .refined && fresh.needsConfirmation)
+        fresh.resolveSave(alreadySaved: true)
+        fresh = try reopen(fresh)
+        #expect(fresh.isSaved(revised) && !fresh.isSaved(original))
+    }
+
+    @Test func originalFilmDoesNotInvalidateUnchangedMoods() throws {
+        let (base, direction) = try setup()
+        for mood in [Mood.automatic, .analog, .monochrome] {
+            var session = base
+            session.setMood(mood)
+            let original = try #require(PrintRecipe(session.current, in: direction, process: .original))
+            let revised = try #require(PrintRecipe(session.current, in: direction, process: .refined))
+            #expect(revised == original)
+        }
+        struct OldestDraft: Encodable { let session: PrintSession }
+        #expect(try reopen(OldestDraft(session: base)).filmProcess == .original)
+    }
+
     @Test func restoringSuggestionRecoversAutomaticFramingAndSavedStateEvenAtTheSameTime() async throws {
         let (session, direction) = try setup()
         let original = try #require(PrintRecipe(session.current, in: direction))

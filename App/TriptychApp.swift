@@ -331,16 +331,7 @@ struct QueueMenu: View {
                                 Image(systemName: "photo.stack")
                                     .frame(width: 27, height: 48).accessibilityHidden(true)
                             }
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(info.map { "\(name) · \($0.count) 张" } ?? name)
-                                    .font(.body.weight(.medium))
-                                if let info, let state = info.state {
-                                    Text([info.mood?.title, state].compactMap { $0 }.joined(separator: " · "))
-                                        .font(.subheadline).foregroundStyle(.secondary)
-                                }
-                            }
-                            .multilineTextAlignment(.leading)
-                            .fixedSize(horizontal: false, vertical: true)
+                            RollCaption(room: room, id: id, name: name, recent: info)
                         }
                         .frame(maxWidth: .infinity, minHeight: 62, alignment: .leading)
                         .contentShape(Rectangle())
@@ -353,5 +344,41 @@ struct QueueMenu: View {
         }
         .scrollBounceBehavior(.basedOnSize)
         .frame(idealWidth: 250, idealHeight: CGFloat(min(room.queued.count, 5)) * 64 + 16)
+    }
+}
+
+/// Keep the lookup inside the lazy row. A fresh session can describe the
+/// stored edit, but only a rendered preview can label the saved version.
+private struct RollCaption: View {
+    let room: Room
+    let id: UUID
+    let name: String
+    let recent: Room.RecentRoll?
+    @State private var stored: PrintSession.Summary?
+
+    private var detail: String? {
+        if let recent {
+            return recent.state.map { [recent.mood?.title, $0].compactMap { $0 }.joined(separator: " · ") }
+        }
+        guard let stored else { return nil }
+        return "\(stored.mood.title) · \(stored.layout.title)"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            let count = recent?.count ?? stored?.count
+            Text(count.map { "\(name) · \($0) 张" } ?? name)
+                .font(.body.weight(.medium))
+            if let detail {
+                Text(detail).font(.subheadline).foregroundStyle(.secondary)
+            }
+        }
+        .multilineTextAlignment(.leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .task(id: id) {
+            guard recent == nil else { return }
+            let caption = await room.queuedSummary(id)
+            if !Task.isCancelled { stored = caption }
+        }
     }
 }

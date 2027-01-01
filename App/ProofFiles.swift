@@ -6,8 +6,12 @@ import MediaEngine
 actor ProofFiles {
     private let fm = FileManager.default
 
+    private var directory: URL {
+        URL.applicationSupportDirectory.appending(path: "Prints", directoryHint: .isDirectory)
+    }
+
     private func root() throws -> URL {
-        var root = URL.applicationSupportDirectory.appending(path: "Prints", directoryHint: .isDirectory)
+        var root = directory
         try fm.createDirectory(at: root, withIntermediateDirectories: true,
                                attributes: [.protectionKey: FileProtectionType.complete])
         var values = URLResourceValues()
@@ -33,6 +37,19 @@ actor ProofFiles {
 
     func retire(_ folder: URL?) {
         if let folder, folder.pathExtension == "proof" { try? fm.removeItem(at: folder) }
+    }
+
+    /// Read only a visible row's existing edit record. Never claim the roll,
+    /// create a directory, open media or infer that a version was saved.
+    func summary(_ id: UUID) -> PrintSession.Summary? {
+        let file = directory.appending(path: id.uuidString + ".json")
+        guard !Task.isCancelled,
+              let attributes = try? fm.attributesOfItem(atPath: file.path),
+              attributes[.type] as? FileAttributeType == .typeRegular,
+              let size = attributes[.size] as? NSNumber, size.uint64Value <= 256 * 1024,
+              let data = try? Data(contentsOf: file), !Task.isCancelled,
+              let draft = try? Draft.restore(data) else { return nil }
+        return draft.session.summary
     }
 
     func restore(_ id: UUID, durations: [Double]) throws -> Draft? {

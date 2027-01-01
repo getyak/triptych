@@ -38,8 +38,25 @@ public struct PrintSession: Codable, Sendable, Equatable {
         self.count = count
     }
 
+    /// A menu caption can describe an edit before reopening its media. It
+    /// cannot attest to the availability of a frame or a Photos transaction.
+    public struct Summary: Sendable, Equatable {
+        public let count: Int
+        public let layout: PrintLayout
+        public let mood: Mood
+    }
+
+    public var summary: Summary? {
+        guard validSelection(durations: nil) else { return nil }
+        return Summary(count: count, layout: current.layout, mood: current.mood)
+    }
+
     public func isValid(durations: [Double]) -> Bool {
-        guard durations.count == count, Journey.size.contains(count),
+        durations.count == count && validSelection(durations: durations)
+    }
+
+    private func validSelection(durations: [Double]?) -> Bool {
+        guard Journey.size.contains(count),
               current.valid(count: count, durations: durations),
               others.count == PrintLayout.allCases.count - 1, others[current.layout] == nil
         else { return false }

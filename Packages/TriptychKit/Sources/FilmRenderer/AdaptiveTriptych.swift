@@ -4,26 +4,69 @@ import MediaEngine
 /// A proof, its touch map and its exported video use one immutable framing decision.
 public struct PrintComposition: Sendable {
     let layout: PrintLayout
-    let exposures: [Exposure]
+    public let exposures: [Exposure]
     let process: FilmProcess
     public let frames: [CGRect]
     public let adjustedPanels: [CGRect]?
 
     public init(layout: PrintLayout, exposures: [Exposure], sizes: [CGSize] = [],
-                process: FilmProcess = .refined) {
+                process: FilmProcess = .refined, keeping layoutGuide: PrintComposition? = nil,
+                optimize: Bool = false) {
         self.process = process
         self.layout = layout
         self.exposures = exposures
         let tall = Set(exposures.indices.filter { exposures[$0].prefersPortrait })
         let base = PrintGeometry.frames(layout, count: exposures.count, tall: tall)
-        frames = layout == .triptych
-            ? PrintGeometry.adaptedTriptych(base, sizes: sizes, protection: exposures.map(\.protectedArea))
-            : base
+        if let layoutGuide, layoutGuide.layout == layout, layoutGuide.frames.count == base.count {
+            frames = layoutGuide.frames
+        } else if optimize, sizes.count == base.count, !base.isEmpty {
+            frames = PrintGeometry.bestFrames(layout, base: base, sizes: sizes, exposures: exposures)
+        } else {
+            frames = layout == .triptych
+                ? PrintGeometry.adaptedTriptych(base, sizes: sizes, protection: exposures.map(\.protectedArea))
+                : base
+        }
         adjustedPanels = frames == base ? nil : frames
     }
 }
 
 extension PrintGeometry {
+    /// Score the actual visible portions, including portrait scenery without faces.
+    /// Keep the default in a close call and never trade safety for a larger fill.
+    fileprivate static func bestFrames(_ layout: PrintLayout, base: [CGRect], sizes: [CGSize],
+                                       exposures: [Exposure]) -> [CGRect] {
+        guard layout == .triptych || layout == .hero else { return base }
+        let choices: [Set<Int>] = layout == .triptych ? [[], [0], [2]] : [[], [0], [1], [2], [1, 2]]
+        let proposals = [base] + choices.map { frames(layout, count: exposures.count, tall: $0) }
+        var winner = base
+        var least = CGFloat.infinity
+        for candidate in proposals {
+            let panels = layout == .triptych
+                ? adaptedTriptych(candidate, sizes: sizes, protection: exposures.map(\.protectedArea))
+                : candidate
+            var loss: CGFloat = 0
+            for (i, panel) in panels.enumerated() {
+                let source = exposures[i]
+                guard let g = try? CropGeometry(source: sizes[i], panel: panel, people: source.protectedArea,
+                                                focus: source.focalArea, compose: true) else { return base }
+                let pose = g.resolve(nil)
+                let matte = 1 - min(1, pose.image.width / panel.width) * min(1, pose.image.height / panel.height)
+                let cut = 1 - pose.visible.width * pose.visible.height
+                var focusLoss: CGFloat = 0
+                if let focus = source.focalArea, !focus.isEmpty {
+                    let kept = focus.intersection(pose.visible)
+                    focusLoss = kept.isNull ? 1 : 1 - kept.width * kept.height / (focus.width * focus.height)
+                }
+                loss += 3 * matte + cut + 0.8 * focusLoss
+            }
+            if loss + 0.08 < least {
+                least = loss
+                winner = panels
+            }
+        }
+        return winner
+    }
+
     /// Refine an existing paired triptych row using upright movie dimensions
     /// in visual order. Resolve once for the preview, hit targets and print.
     static func adaptedTriptych(_ base: [CGRect], sizes: [CGSize], protection: [CGRect?]) -> [CGRect] {

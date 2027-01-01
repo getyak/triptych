@@ -52,6 +52,7 @@ struct ProofView: View {
     @State private var touch = 1
     @State private var needsHint = true
     @State private var choosingLayout = false
+    @State private var panel: Int?
     @State private var fullWidthPrint = false
     @State private var printScroll = ScrollPosition(edge: .top)
     @State private var drag: CGFloat = 0
@@ -70,14 +71,16 @@ struct ProofView: View {
     }
     private var canHide: Bool {
         interactive && !voiceOver && !switchControl && !type.isAccessibilitySize && !receipt && !sharing && !ending && !choosingLayout && !room.picker
-            && !room.playing && room.adjusting == nil && !touching && !pressing && !railActive && room.failure == nil
+            && !room.playing && room.adjusting == nil && panel == nil && !touching && !pressing && !railActive && room.failure == nil
             && room.live != nil && room.queued.isEmpty && room.draft?.session.canUndo != true && phase == .active
     }
     private var idleKey: Int { canHide && controls ? touch : 0 }
 
     var body: some View {
         Group {
-            if type.isAccessibilitySize {
+            if let panel, edit.indices.indices.contains(panel), interactive, room.failure == nil {
+                PanelEditor(room: room, edit: edit, slot: panel, select: selectPanel)
+            } else if type.isAccessibilitySize {
                 largeTypeEditor
             } else {
                 GeometryReader { viewport in
@@ -90,7 +93,12 @@ struct ProofView: View {
         .onAppear { withAnimation(reduceMotion ? nil : .timingCurve(0.20, 0.72, 0.25, 1, duration: 0.92)) { entered = true } }
         .onChange(of: room.live != nil) { _, available in if !available { room.focused = false } }
         .onChange(of: phase) { _, _ in room.focused = false; endPress() }
-        .onChange(of: edit) { _, _ in touch += 1; needsHint = false }
+        .onChange(of: edit) { old, new in
+            touch += 1
+            needsHint = false
+            if old.layout != new.layout { panel = nil }
+        }
+        .onChange(of: room.failure) { _, value in if value != nil { panel = nil } }
         .task(id: room.live != nil) {
             guard needsHint, room.live != nil else { return }
             do { try await Task.sleep(for: .seconds(5)) } catch { return }
@@ -317,9 +325,10 @@ struct ProofView: View {
                             .position(x: scale * rect.midX, y: scale * rect.midY)
                             .accessibilityElement()
                             .accessibilityLabel("第 \(slot + 1) 格，导入第 \(edit.indices[slot] + 1) 张")
-                            .accessibilityHint("有同组候选时换格，否则微调关键帧")
+                            .accessibilityHint("调整取景、换同组底片或选关键帧")
                             .accessibilityAddTraits(.isButton)
-                            .accessibilityAction { room.replace(slot) }
+                            .accessibilityAction { selectPanel(slot) }
+                            .accessibilityAction(named: "换同组底片") { room.replace(slot) }
                             .accessibilityAction(named: "微调关键帧") { room.adjusting = slot }
                     }
                 }
@@ -342,14 +351,19 @@ struct ProofView: View {
                     room.playing = true
                 } else { endPress() }
             })
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 0).updating($touching) { _, down, _ in down = true },
-                isEnabled: !type.isAccessibilitySize
-            )
             .offset(x: reduceMotion ? 0 : drag, y: entered || reduceMotion ? 0 : -26)
             .opacity(entered ? 1 : 0.25)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+
+    private func selectPanel(_ slot: Int?) {
+        guard interactive, slot == nil || canEditPanels else { return }
+        endPress()
+        room.playing = false
+        room.focused = false
+        needsHint = false
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { panel = slot }
     }
 
     private func turn(_ step: Int) {
@@ -363,6 +377,7 @@ struct ProofView: View {
 
     private func gesture(width: CGFloat, scale: CGFloat) -> some Gesture {
         let swipe = DragGesture(minimumDistance: 12)
+            .updating($touching) { _, down, _ in down = true }
             .onChanged { value in
                 if interactive && abs(value.translation.width) > abs(value.translation.height) {
                     drag = 0.35 * value.translation.width
@@ -375,7 +390,7 @@ struct ProofView: View {
                       abs(value.translation.width) > width * 0.18 || abs(value.velocity.width) > 480 else { return }
                 turn(value.translation.width < 0 ? 1 : -1)
             }
-        return swipe.exclusively(before: panelTap(scale: scale))
+        return swipe.simultaneously(with: panelTap(scale: scale))
     }
 
     private func panelTap(scale: CGFloat) -> some Gesture {
@@ -386,7 +401,7 @@ struct ProofView: View {
             guard interactive, scale > 0, canEditPanels else { return }
             let point = CGPoint(x: value.location.x / scale, y: value.location.y / scale)
             if let slot = panels.firstIndex(where: { $0.contains(point) }) {
-                room.replace(slot)
+                selectPanel(slot)
             }
         }
     }
@@ -395,7 +410,7 @@ struct ProofView: View {
         VStack(spacing: 8) {
             if needsHint && room.live != nil && !room.saved && !room.pending && !room.playing
                 && room.queued.isEmpty && !type.isAccessibilitySize {
-                Text("横滑换母版  ·  点画格换片或调帧  ·  长按播放")
+                Text("横滑换母版  ·  轻点一格调整  ·  长按播放")
                     .font(.footnote.weight(.medium))
                     .printCaption().allowsHitTesting(false)
             }
@@ -512,17 +527,31 @@ struct ProofView: View {
         HStack(spacing: 0) {
             Menu {
                 ForEach(edit.indices.indices, id: \.self) { i in
-                    Button("第 \(i + 1) 格") { room.playing = false; room.adjusting = i }
+                    Button("调整第 \(i + 1) 格") { selectPanel(i) }
+                }
+                if edit.layout == .triptych, let options = room.direction?.triptychOptions, options.count > 1 {
+                    Section("整套换片，可撤销") {
+                        ForEach(options.indices, id: \.self) { i in
+                            let indices = options[i]
+                            Button {
+                                room.change { $0.arrange(indices) }
+                            } label: {
+                                let title = "第 \(i + 1) 套 · " + indices.map { String($0 + 1) }.joined(separator: " / ")
+                                if edit.indices == indices { Label(title, systemImage: "checkmark") }
+                                else { Text(title) }
+                            }
+                        }
+                    }
                 }
             } label: {
                 HStack(spacing: 5) {
                     if compact, room.draft?.session.undoKind == nil {
                         Image(systemName: "film")
                     }
-                    Text("调帧")
+                    Text("调整")
                 }.adjustmentTarget(compact)
             }
-            .accessibilityLabel("微调关键帧")
+            .accessibilityLabel("取景、调帧与换片")
             .disabled(!canEditPanels)
             if let undo = room.draft?.session.undoKind {
                 Rectangle().fill(.primary.opacity(0.35)).frame(width: 1, height: 18)
@@ -657,12 +686,13 @@ struct ProofView: View {
     }
 }
 
-private extension PrintSession.UndoKind {
+extension PrintSession.UndoKind {
     var title: String {
         switch self {
         case .replacement: "撤销上次换格"
         case .mood: "撤销上次氛围调整"
         case .frame: "撤销上次调帧"
+        case .crop: "撤销上次取景"
         case .sound: "撤销上次原声调整"
         }
     }
@@ -670,7 +700,7 @@ private extension PrintSession.UndoKind {
 
 /// In the scrolling layout an eager pan or zero-distance drag can consume
 /// every vertical swipe. A stationary press yields to the scroll view on movement.
-private struct ProofHold: UIGestureRecognizerRepresentable {
+struct ProofHold: UIGestureRecognizerRepresentable {
     let change: (Bool) -> Void
 
     func makeUIGestureRecognizer(context: Context) -> UILongPressGestureRecognizer {
@@ -793,7 +823,7 @@ private struct MoodRail: View {
     }
 }
 
-private struct LiveSurface: UIViewRepresentable {
+struct LiveSurface: UIViewRepresentable {
     let photo: PHLivePhoto
     let muted: Bool
     @Binding var playing: Bool

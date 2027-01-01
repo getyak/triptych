@@ -28,6 +28,23 @@ actor ProofFiles {
         }
     }
 
+    private var preference: URL { directory.appending(path: "mood.json") }
+
+    func loadPreference() -> MoodPreference? {
+        guard let data = try? Data(contentsOf: preference) else { return nil }
+        return try? JSONDecoder().decode(MoodPreference.self, from: data)
+    }
+
+    func setPreference(_ value: MoodPreference?) throws {
+        if let value {
+            _ = try root()
+            try JSONEncoder().encode(value).write(to: preference, options: [.atomic, .completeFileProtection])
+        } else {
+            do { try fm.removeItem(at: preference) }
+            catch CocoaError.fileNoSuchFile {}
+        }
+    }
+
     func folder() throws -> URL {
         let url = try root().appending(path: UUID().uuidString + ".proof", directoryHint: .isDirectory)
         try fm.createDirectory(at: url, withIntermediateDirectories: false,
@@ -46,7 +63,7 @@ actor ProofFiles {
         guard !Task.isCancelled,
               let attributes = try? fm.attributesOfItem(atPath: file.path),
               attributes[.type] as? FileAttributeType == .typeRegular,
-              let size = attributes[.size] as? NSNumber, size.uint64Value <= 256 * 1024,
+              let size = attributes[.size] as? NSNumber, size.uint64Value <= 1024 * 1024,
               let data = try? Data(contentsOf: file), !Task.isCancelled,
               let draft = try? Draft.restore(data) else { return nil }
         return draft.session.summary

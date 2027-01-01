@@ -380,6 +380,8 @@ extension FilmTests {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
         let source = try await fixture(in: directory)
+        let measured = try await ColorMatcher().grades(for: [source, source, source], reference: 1)
+        #expect(measured.count == 3 && measured[0] == measured[2])
         let renderer = DarkroomRenderer()
         for mood in Mood.allCases {
             let preview = try await renderer.preview(layout: .best, exposures: [source], mood: mood)
@@ -399,7 +401,13 @@ extension FilmTests {
         await #expect(throws: FilmError.invalidPair) {
             try await LiveMetadata.verify(pair, cover: .frame(35), duration: .frame(72), sound: true)
         }
-        let silent = try await renderer.render(layout: .triptych, exposures: [source, source, source],
+        let panel = PrintGeometry.frames(.triptych, count: 3)[0]
+        let geometry = try CropGeometry(source: CGSize(width: 108, height: 192), panel: panel,
+                                        people: nil, focus: nil)
+        let edited = Exposure(pair: source.pair, peak: source.peak, protectedArea: nil,
+                              grade: TileGrade(exposureEV: -0.35, warmthEV: -0.05),
+                              crop: TileCrop(x: 0.5, y: 0.7, zoom: 1), geometry: geometry)
+        let silent = try await renderer.render(layout: .triptych, exposures: [edited, source, source],
                                                mood: .automatic, audioIndex: nil, directory: directory) { _ in }
         #expect(silent.identifier != pair.identifier)
         try await LiveMetadata.verify(silent, cover: .frame(36), duration: .frame(72), sound: false)

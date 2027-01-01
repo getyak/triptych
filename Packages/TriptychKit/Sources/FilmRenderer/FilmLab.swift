@@ -11,6 +11,7 @@ final class FilmLab {
     static let video = CGColorSpace(name: CGColorSpace.itur_709)!
     private let device: (any MTLDevice)?
     private lazy var grain = Emulsion.image(device: device)
+    private var correction = TileCorrection()
 
     init() {
         let options: [CIContextOption: Any] = [
@@ -35,12 +36,21 @@ final class FilmLab {
             let box = frames[index].applying(size)
             let slot = CGRect(x: box.minX, y: canvas.height - box.maxY, width: box.width, height: box.height)
             let source = sources[index]
-            let mapping = try PrintGeometry.placement(source: source.extent, slot: slot,
-                                                       protectedArea: exposures[index].protectedArea,
-                                                       focalArea: exposures[index].focalArea)
+            let exposure = exposures[index]
+            let mapping: CGAffineTransform
+            if let geometry = exposure.geometry {
+                guard geometry.panel == frames[index] else { throw FilmError.invalidPlan }
+                mapping = geometry.mapping(exposure.crop, extent: source.extent, slot: slot)
+            } else {
+                guard exposure.crop == nil else { throw FilmError.invalidPlan }
+                mapping = try PrintGeometry.placement(source: source.extent, slot: slot,
+                                                      protectedArea: exposure.protectedArea,
+                                                      focalArea: exposure.focalArea)
+            }
             let bounds = source.extent.applying(mapping).intersection(slot)
             let crop = source.clampedToExtent().transformed(by: mapping).cropped(to: bounds)
-            let layer = grade(crop, mood: mood, process: process, glow: halo, scale: scale).cropped(to: bounds)
+            let layer = grade(crop, tile: exposure.grade, mood: mood, process: process,
+                              glow: halo, scale: scale).cropped(to: bounds)
             print = layer.composited(over: print)
         }
         let strength: CGFloat = switch mood {
@@ -61,7 +71,9 @@ final class FilmLab {
         return print.cropped(to: canvas)
     }
 
-    private func grade(_ source: CIImage, mood: Mood, process: FilmProcess, glow: Bool, scale: CGFloat) -> CIImage {
+    func grade(_ image: CIImage, tile: TileGrade, mood: Mood, process: FilmProcess,
+               glow: Bool, scale: CGFloat) -> CIImage {
+        let source = correction.apply(tile, to: image)
         let base: CIImage
         let saturation: Double
         let levels: [CGFloat]

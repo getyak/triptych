@@ -19,10 +19,20 @@ public struct Moment: Sendable {
     let people: Bool
     let brightness: Int
     let fingerprint: UInt64
+    var cues = ShotCues()
+    var durationTicks: Int?
+    var inspectedTicks = Set<Int>()
 
     /// A proxy for scene continuity, with no face descriptors or location.
     func matches(_ other: Moment) -> Bool {
-        (fingerprint ^ other.fingerprint).nonzeroBitCount <= 10
+        if let a = cues.captured, let b = other.cues.captured,
+           abs(a.timeIntervalSince(b)) > 8 { return false }
+        return resembles(other)
+    }
+
+    func resembles(_ other: Moment) -> Bool {
+        if let a = cues.warmth, let b = other.cues.warmth, abs(a - b) > 28 { return false }
+        return (fingerprint ^ other.fingerprint).nonzeroBitCount <= 10
             && abs(brightness - other.brightness) <= 28
     }
 
@@ -37,6 +47,8 @@ public struct Direction: Sendable {
     private let boards: [PrintLayout: [Int]]
     private let ranked: [Int]
     private let scene: [Int]
+    /// One to three independently verified triptychs. The first is the default.
+    public let triptychOptions: [[Int]]
 
     /// Zero-based input indices in visual order (the first Hero is the lead).
     public func indices(for layout: PrintLayout) -> [Int] {
@@ -79,27 +91,24 @@ public struct Direction: Sendable {
             shots[$0].score == shots[$1].score ? $0 < $1 : shots[$0].score > shots[$1].score
         }
         var scenes: [Int] = []
-        var repeats: [Int] = []
         // Similarity is not transitive. Assign each shot once to the first
         // matching representative so that swapping never drifts to a new group.
         var membership = Array(shots.indices)
         for index in ranked {
             if let first = scenes.first(where: { shots[index].matches(shots[$0]) }) {
                 membership[index] = first
-                repeats.append(index)
             } else {
                 scenes.append(index)
             }
         }
-        let shortlist = (scenes + repeats).prefix(12)
-        let story = Self.story(from: shortlist.sorted(), shots: shots)
-        let contact = Array(shortlist.prefix(6)).sorted()
-        let candidates: [(Board, [Int])] = [
-            (.triptych, story),
-            (.hero, Self.hero(for: story, shots: shots)),
+        let search = StorySearch(shots: shots, ranked: ranked)
+        var candidates: [(Board, [Int])] = [
+            (.hero, Self.hero(for: search.options[0], shots: shots)),
             (.best, [ranked[0]]),
-            (.contact, contact)
+            (.contact, search.contact)
         ]
+        candidates += search.options.map { (.triptych, $0) }
+        var verified: [[Int]] = []
         var boards: [PrintLayout: [Int]] = [:]
         for (board, indices) in candidates {
             let proposal = Proposal(layout: board, slots: indices.map { $0 + 1 },
@@ -113,8 +122,11 @@ public struct Direction: Sendable {
                 },
                 motionIsFeasible: { cut in cut.shots.allSatisfy { shots[$0.index - 1].feasible } }
             )
-            boards[cut.layout] = cut.shots.map { $0.index - 1 }
+            let indices = cut.shots.map { $0.index - 1 }
+            if cut.layout == .triptych { verified.append(indices) }
+            if boards[cut.layout] == nil { boards[cut.layout] = indices }
         }
+        self.triptychOptions = verified
         self.scene = membership
         self.shots = shots
         self.automaticShots = shots
@@ -164,43 +176,6 @@ public struct Direction: Sendable {
         }
         return canOpen ? story : original
     }
-
-    /// At most 1,320 ordered triples. Ties retain lexicographic input order.
-    /// Prefer a wide opening, a strong human/detail beat and an ordered close.
-    private static func story(from pool: [Int], shots: [Moment]) -> [Int] {
-        var highest = Int.min
-        var result: [Int] = []
-        for a in pool {
-            for b in pool where b != a {
-                for c in pool where c != a && c != b {
-                    let first = shots[a], lead = shots[b], last = shots[c]
-                    let order = (a < b ? 2_000 : 0) + (b < c ? 2_000 : 0)
-                    let story = order + (lead.people ? 3_000 : 0) + (first.people ? 0 : 1_000)
-                        + lead.score / 5
-                    let repeated = first.matches(lead) || lead.matches(last) || first.matches(last)
-                    let variety = repeated ? 0 : 10_000
-                    let margin = min(first.margin, lead.margin, last.margin)
-                    let range = max(first.brightness, lead.brightness, last.brightness)
-                        - min(first.brightness, lead.brightness, last.brightness)
-                    let tone = 10_000 - range * 39
-                    let quality = (first.score + lead.score + last.score) / 3
-                    let value = 55 * quality + 15 * story + 12 * variety + 10 * margin + 8 * tone
-                    if value > highest {
-                        highest = value
-                        result = [a, b, c]
-                    }
-                }
-            }
-        }
-        return result
-    }
-}
-
-private extension Moment {
-    var margin: Int {
-        guard feasible else { return 0 }
-        return Int(min(1, min(peak, duration - peak) / 1.2) * 10_000)
-    }
 }
 
 /// Dependencies of a finished print. Only normalized crop bounds, frame times and
@@ -218,6 +193,7 @@ public struct PrintRecipe: Sendable, Codable, Equatable {
     private let recipeVersion: Int
     private let filmProcess: FilmProcess?
     private let adjustedPanels: [CGRect]?
+    private let grades: [TileGrade]?
 
     /// Keep the actual saved point of interest for an unchanged exposure.
     /// Vision can propose slightly different boxes for the same movie frame.
@@ -250,21 +226,24 @@ public struct PrintRecipe: Sendable, Codable, Equatable {
     public func matchesFraming(of other: PrintRecipe) -> Bool {
         recipeVersion == other.recipeVersion && adjustedPanels == other.adjustedPanels
             && edit.layout == other.edit.layout && edit.indices == other.edit.indices && frames == other.frames
+            && edit.indices.indices.allSatisfy { edit.crop(slot: $0) == other.edit.crop(slot: $0) }
     }
 
     public init?(_ edit: PrintEdit, in direction: Direction, adjustedPanels: [CGRect]? = nil,
-                 process: FilmProcess = .refined) {
+                 process: FilmProcess = .refined, grades: [TileGrade]? = nil) {
+        guard grades == nil || grades?.count == edit.indices.count else { return nil }
+        self.grades = grades
         self.adjustedPanels = adjustedPanels
         // Omit this key for earlier recipes and for grades with identical output.
         self.filmProcess = process == .refined && (edit.mood == .clear || edit.mood == .night) ? process : nil
         guard edit.indices.allSatisfy(direction.shots.indices.contains) else { return nil }
-        self.edit = edit
+        self.edit = edit.printed
         self.frames = edit.indices.map { index in
             let shot = direction.shots[index]
             return Frame(time: edit.peaks[index] ?? shot.peak, bounds: shot.protectedArea,
                          sound: shot.hasAudio, tall: shot.prefersPortrait, focus: shot.focalArea)
         }
         // Unchanged v7 layouts remain identical to already saved proofs.
-        self.recipeVersion = adjustedPanels == nil ? 7 : 8
+        self.recipeVersion = grades == nil ? (adjustedPanels == nil ? 7 : 8) : 9
     }
 }

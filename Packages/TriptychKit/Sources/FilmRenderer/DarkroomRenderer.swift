@@ -57,6 +57,34 @@ public actor DarkroomRenderer {
         return try snapshot(print)
     }
 
+    /// Uncropped local proxy for a gesture. Only the final proof gets canvas grain.
+    public func proxy(_ exposure: Exposure, mood: Mood, process: FilmProcess) async throws -> CGImage {
+        try checkResources()
+        let request = revision
+        let key = Key(file: exposure.pair.movie, time: exposure.peak)
+        let image: CIImage
+        if let cached = lastProof[key] {
+            image = cached
+        } else {
+            let clip = try await SourceClip(exposure)
+            image = try await clip.thumbnail(maximum: 960)
+        }
+        try checkResources()
+        guard revision == request else { throw CancellationError() }
+        return try snapshot(lab.grade(image, tile: exposure.grade, mood: mood, process: process,
+                                      glow: true, scale: 0.5).cropped(to: image.extent))
+    }
+
+    public func strip(_ frames: [CGImage], grade: TileGrade, mood: Mood, process: FilmProcess) throws -> [CGImage] {
+        if mood == .automatic && grade == .identity { return frames }
+        return try frames.map { frame in
+            try checkResources()
+            let raw = CIImage(cgImage: frame)
+            return try snapshot(lab.grade(raw, tile: grade, mood: mood, process: process,
+                                          glow: true, scale: 0.16).cropped(to: raw.extent))
+        }
+    }
+
     /// The caller supplies a private, protected staging directory. A new pair
     /// is published only after structural readback. Caller owns both files.
     public func render(layout: PrintLayout, exposures: [Exposure], mood: Mood,

@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import MediaEngine
 import Vision
@@ -15,6 +16,27 @@ struct SubjectProtection {
     }
 
     private static let unmeasured = Self(bounds: canvas, expression: nil, people: false)
+
+    /// The motion pass needs only geometry. Do not repeat the quality model.
+    static func motionBounds(_ image: CGImage) async throws -> CGRect? {
+        try Task.checkCancellation()
+        var humans = DetectHumanRectanglesRequest()
+        humans.upperBodyOnly = false
+        do {
+            let (faces, bodies) = try await ImageRequestHandler(image).perform(
+                DetectFaceRectanglesRequest(), humans
+            )
+            try Task.checkCancellation()
+            return measured(faces, bodies, scoreFaces: false).bounds
+        } catch {
+            try Task.checkCancellation()
+            #if targetEnvironment(simulator)
+            return try await retryOnCPU(image).bounds
+            #else
+            return canvas
+            #endif
+        }
+    }
 
     static func inspect(_ image: CGImage) async throws -> Self {
         try Task.checkCancellation()
@@ -147,9 +169,18 @@ struct FrameFeatures {
         }
     }
 
+    struct Movement {
+        let drift: Int
+        let action: Int
+        let horizontal: Int
+
+        // Preserve the original peak scoring for old and new drafts alike.
+        var score: Int { max(0, 95 - abs(action - 15) * 3 - drift) }
+    }
+
     /// Estimate camera translation from the outer field before comparing the
     /// center. Large residuals and sudden cuts are less useful than small motion.
-    func motion(from prior: Self?) -> Int? {
+    func motion(from prior: Self?) -> Movement? {
         guard let prior, detail > 4, prior.detail > 4 else { return nil }
         let width = Self.width
         var best = Int.max, offset = 0
@@ -176,6 +207,31 @@ struct FrameFeatures {
         }
         let drift = best / 48
         let action = max(0, residual / 144 - drift)
-        return max(0, 95 - abs(action - 15) * 3 - drift)
+        let direction = drift <= 16 && (6...55).contains(action)
+            ? horizontalDirection(from: prior, camera: offset, baseline: residual) : 0
+        return Movement(drift: drift, action: action, horizontal: direction)
+    }
+
+    /// Compare the center after camera compensation. Keep the direction
+    /// unknown on a weak match, ambiguous texture, or mainly vertical motion.
+    private func horizontalDirection(from prior: Self, camera: Int, baseline: Int) -> Int {
+        let width = Self.width
+        var left = baseline, right = baseline
+        for dx in [-4, -3, -2, -1, 1, 2, 3, 4] {
+            for dy in -1...1 {
+                let shift = camera + dy * width + dx
+                var cost = 0
+                for y in stride(from: 24, to: 72, by: 4) {
+                    for x in stride(from: 24, to: 72, by: 4) {
+                        let i = y * width + x
+                        cost += abs(Int(luma[i]) - Int(prior.luma[i + shift]))
+                    }
+                }
+                // A match further left in the prior frame is rightward movement.
+                if dx < 0 { right = min(right, cost) } else { left = min(left, cost) }
+            }
+        }
+        guard min(left, right) * 4 < baseline * 3, abs(left - right) * 8 > baseline else { return 0 }
+        return left < right ? -1 : 1
     }
 }

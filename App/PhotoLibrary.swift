@@ -1,6 +1,8 @@
+import AgentHarness
 import Foundation
 import MediaEngine
 import Photos
+import UIKit
 
 enum PhotoIssue: Error {
     case denied, loading, invalid, saving, insufficient(Int)
@@ -67,11 +69,72 @@ actor PhotoLibrary {
         } cancel: { manager.cancelImageRequest($0) }
     }
 
-    private var candidates: PHFetchResult<PHAsset>?
+    private func loadCandidate(_ index: Int, from candidates: [PHAsset]) async throws -> PHLivePhoto {
+        try Task.checkCancellation()
+        let permission = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        guard permission == .authorized || permission == .limited else { throw PhotoIssue.denied }
+        guard candidates.indices.contains(index) else { throw PhotoIssue.loading }
+        return try await current(candidates[index])
+    }
 
-    private func loadCandidate(_ index: Int) async throws -> PHLivePhoto {
-        guard let assets = candidates, index < assets.count else { throw PhotoIssue.loading }
-        return try await current(assets.object(at: assets.count - index - 1))
+    /// Only a tiny local still is needed here. Fast delivery may be marked
+    /// degraded. A missing thumbnail does not prove the movie is unavailable.
+    private func preview(_ asset: PHAsset, until deadline: ContinuousClock.Instant) async throws
+        -> QuickSelection.Preview? {
+        try Task.checkCancellation()
+        let options = PHImageRequestOptions()
+        options.isNetworkAccessAllowed = false
+        options.version = .current
+        options.resizeMode = .fast
+        options.deliveryMode = .fastFormat
+        let (stream, sink) = AsyncStream<CGImage>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        let request = manager.requestImage(for: asset, targetSize: CGSize(width: 128, height: 128),
+                                           contentMode: .aspectFit, options: options) { @Sendable image, info in
+            if info?[PHImageCancelledKey] as? Bool != true, info?[PHImageErrorKey] == nil,
+               let frame = image?.cgImage { sink.yield(frame) }
+            sink.finish()
+        }
+        let timeout = Task {
+            try await Task.sleep(until: min(deadline, .now.advanced(by: .milliseconds(250))),
+                                 clock: .continuous)
+            sink.finish()
+        }
+        defer {
+            timeout.cancel()
+            sink.finish()
+            manager.cancelImageRequest(request)
+        }
+        for await image in stream {
+            try Task.checkCancellation()
+            return try? QuickSelection.Preview(image)
+        }
+        try Task.checkCancellation()
+        return nil
+    }
+
+    private func shortlist(_ assets: PHFetchResult<PHAsset>) async throws -> [PHAsset] {
+        var dates: [Int: Date] = [:]
+        var undated = [Int]()
+        for index in QuickSelection.metadataIndices(count: assets.count) {
+            try Task.checkCancellation()
+            if let date = assets.object(at: index).creationDate { dates[index] = date }
+            else { undated.append(index) }
+        }
+        let process = ProcessInfo.processInfo
+        let economy = process.isLowPowerModeEnabled || process.thermalState == .serious
+        let plan = QuickSelection(dates: dates, economy: economy)
+        var previews: [Int: QuickSelection.Preview] = [:]
+        if dates.count > Journey.size.upperBound {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(economy ? 2 : 4))
+            for index in plan.probes {
+                try Task.checkCancellation()
+                guard process.thermalState != .critical else { throw DirectionFailure.coolingDown }
+                guard ContinuousClock.now < deadline else { break }
+                previews[index] = try await preview(assets.object(at: index), until: deadline)
+            }
+        }
+        try Task.checkCancellation()
+        return plan.selected(previews: previews, undated: undated).map { assets.object(at: $0) }
     }
 
     /// Each quick import owns a separate PhotoLibrary actor for the request.
@@ -94,16 +157,16 @@ actor PhotoLibrary {
         options.predicate = NSCompoundPredicate(andPredicateWithSubpredicates: filters)
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
         options.includeHiddenAssets = false
-        options.fetchLimit = Journey.size.upperBound
         let assets = PHAsset.fetchAssets(with: .image, options: options)
-        let count = assets.count
+        let chosen = try await shortlist(assets)
+        try Task.checkCancellation()
+        let count = chosen.count
         guard Journey.size.contains(count) else { throw PhotoIssue.insufficient(count) }
-        candidates = assets
-        defer { candidates = nil }
         await progress(0, count)
         return try await ImportStore().enqueue(count: count, layout: layout, progress: { progress($0, count) }) {
             [self] index in
-            do { return try await loadCandidate(index) }
+            do { return try await loadCandidate(index, from: chosen) }
+            catch PhotoIssue.denied { throw PhotoIssue.denied }
             catch is PhotoIssue { throw IntakeError.unavailable }
         }
     }

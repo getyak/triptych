@@ -1,0 +1,396 @@
+import AgentHarness
+import DesignSystem
+import FilmRenderer
+import MediaEngine
+import SwiftUI
+
+/// The whole print stays visible. Only the active panel accepts transforms.
+/// Gesture samples never go through the history stack or the video encoder.
+struct PanelEditor: View {
+    @Bindable var room: Room
+    let edit: PrintEdit
+    let slot: Int
+    let select: (Int?) -> Void
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.dynamicTypeSize) private var type
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
+    @State private var timeline = false
+    @State private var previewTime: Double?
+    @State private var frames = [CGImage]()
+    @State private var proxy: CGImage?
+    @State private var settling: PendingCrop?
+    @State private var failed = false
+    @State private var holding = false
+    @GestureState private var movement: TileCrop?
+    @GestureState private var touching = false
+
+    private var index: Int { edit.indices[slot] }
+    private var shot: Moment? { room.direction?.shots[index] }
+    private var ready: Bool {
+        room.displayedEdit == edit && room.displayedExposures.indices.contains(slot)
+            && !room.closing && !room.saving && phase == .active
+    }
+    private var candidates: [Int] { room.candidates(for: slot) }
+    private var geometry: CropGeometry? {
+        guard ready, let size = shot?.uprightSize else { return nil }
+        let exposure = room.displayedExposures[slot]
+        if let geometry = exposure.geometry { return geometry }
+        return try? CropGeometry(source: size, panel: room.displayedPanels[slot],
+                                 people: exposure.protectedArea, focus: exposure.focalArea)
+    }
+    private var strip: FrameStripScale {
+        FrameStripScale(range: 0.9...max(0.9, (shot?.duration ?? 1.8) - 0.9))
+    }
+    private var adjustable: Bool { strip.range.upperBound - 0.9 >= 1.0 / 30 - 0.00001 }
+    private var time: Double { previewTime ?? edit.peaks[index] ?? shot?.peak ?? 0.9 }
+    private var current: TileCrop? { edit.crop(slot: slot) }
+    private var override: Bool { current != nil || edit.peaks[index] != nil }
+
+    var body: some View {
+        VStack(spacing: 6) {
+            header
+            if type.isAccessibilitySize {
+                ScrollView {
+                    canvas.frame(height: 304)
+                    tools
+                }
+            } else {
+                canvas
+                tools
+            }
+        }
+        .background(Darkroom.canvas.ignoresSafeArea())
+        .buttonStyle(.plain)
+        .onChange(of: phase) { _, state in
+            if state != .active { endHold(); previewTime = nil; settling = nil }
+        }
+        .onChange(of: edit) { _, _ in previewTime = nil }
+        .onChange(of: slot) { _, _ in timeline = false; previewTime = nil; settling = nil }
+        .onChange(of: room.displayedEdit) { _, _ in settling = nil }
+        .onDisappear { endHold() }
+        .task(id: ProxyKey(slot: slot, edit: edit, ready: ready)) {
+            proxy = nil
+            failed = false
+            guard ready else { return }
+            do {
+                let image = try await room.proxy(for: slot)
+                guard !Task.isCancelled, ready else { return }
+                proxy = image
+            } catch {
+                if !Task.isCancelled && ready { failed = true }
+            }
+        }
+        .task(id: ready && timeline && adjustable ? index : nil) {
+            frames = []
+            guard ready, timeline, adjustable else { return }
+            if let samples = try? await room.strip(for: slot, scale: strip), !Task.isCancelled, ready {
+                frames = samples
+            }
+        }
+    }
+
+    // Keep the last gesture visible until the finished proof replaces it.
+    private struct PendingCrop {
+        let edit: PrintEdit
+        let geometry: CropGeometry
+        let image: CGImage
+    }
+
+    private struct ProxyKey: Equatable {
+        let slot: Int
+        let edit: PrintEdit
+        let ready: Bool
+    }
+
+    private var header: some View {
+        HStack(spacing: 4) {
+            Button { room.undo() } label: {
+                Image(systemName: "arrow.uturn.backward").frame(width: 44, height: 44)
+            }
+            .accessibilityLabel(room.draft?.session.undoKind?.title ?? "撤销")
+            .disabled(room.draft?.session.canUndo != true)
+            Button { room.playing.toggle() } label: {
+                if room.live != nil {
+                    Image(systemName: room.playing ? "stop.fill" : "livephoto").frame(width: 44, height: 44)
+                } else { ProgressView().frame(width: 44, height: 44) }
+            }
+            .disabled(room.live == nil)
+            .accessibilityLabel(room.live == nil ? "显影中" : room.playing ? "停止播放" : "播放实况")
+            Spacer(minLength: 0)
+            Menu {
+                ForEach(edit.indices.indices, id: \.self) { i in
+                    Button("第 \(i + 1) 格") { select(i) }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text("第 \(slot + 1) 格").font(.subheadline.weight(.medium))
+                    Image(systemName: "chevron.down").font(.caption)
+                }.frame(minWidth: 44, minHeight: 44)
+            }
+            Spacer(minLength: 0)
+            Menu {
+                Button("还原这格的建议", systemImage: "arrow.counterclockwise") {
+                    room.change { $0.restorePanel(slot) }
+                }.disabled(!override)
+                Button("查看原幅与精细调帧", systemImage: "viewfinder") {
+                    endHold()
+                    room.adjusting = slot
+                }
+                if let geometry {
+                    let step = geometry.panel.width * 0.05
+                    Section("移动画面") {
+                        nudge("向左", dx: -step, dy: 0, in: geometry)
+                        nudge("向右", dx: step, dy: 0, in: geometry)
+                        nudge("向上", dx: 0, dy: -step, in: geometry)
+                        nudge("向下", dx: 0, dy: step, in: geometry)
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("调整位置、精细调帧或还原建议")
+            .disabled(!ready)
+            Button { select(nil) } label: {
+                Image(systemName: "checkmark").bold().foregroundStyle(Darkroom.amber)
+                    .frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("完成调整")
+            .accessibilityIdentifier("panel.done")
+        }
+        .font(type.isAccessibilitySize ? .system(size: 21) : .body)
+        .padding(.horizontal, 10)
+    }
+
+    private func nudge(_ title: String, dx: CGFloat, dy: CGFloat, in geometry: CropGeometry) -> some View {
+        let next = geometry.adjust(current, translation: CGSize(width: dx, height: dy), magnification: 1)
+        return Button(title) { commit(next) }.disabled(next == current)
+    }
+
+    private var canvas: some View {
+        GeometryReader { box in
+            let scale = min(box.size.width / 1080, box.size.height / 1920)
+            ZStack(alignment: .topLeading) {
+                if let image = room.preview {
+                    Image(decorative: image, scale: 1).resizable()
+                }
+                if let live = room.live {
+                    LiveSurface(photo: live, muted: !room.hasSound, playing: $room.playing)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
+                if !ready, let settling, settling.edit == edit, phase == .active {
+                    let panel = settling.geometry.panel
+                    proxyTile(settling.image, placement: settling.geometry.resolve(current).image, scale: scale)
+                        .frame(width: panel.width * scale, height: panel.height * scale)
+                        .clipped()
+                        .position(x: panel.midX * scale, y: panel.midY * scale)
+                        .allowsHitTesting(false)
+                }
+                if ready && !room.playing {
+                    ForEach(Array(room.displayedPanels.enumerated()), id: \.offset) { i, panel in
+                        let target = CGSize(width: panel.width * scale, height: panel.height * scale)
+                        Group {
+                            if i == slot, let geometry {
+                                tile(geometry: geometry, scale: scale)
+                            } else {
+                                Button { select(i) } label: {
+                                    Color.clear.contentShape(Rectangle())
+                                }.accessibilityLabel("调整第 \(i + 1) 格")
+                            }
+                        }
+                        .frame(width: target.width, height: target.height)
+                        .position(x: panel.midX * scale, y: panel.midY * scale)
+                    }
+                }
+            }
+            .frame(width: scale * 1080, height: scale * 1920)
+            .contentShape(Rectangle())
+            .clipped()
+            .gesture(ProofHold { active in
+                if active, room.live != nil, !touching {
+                    holding = true
+                    room.playing = true
+                } else if !active && holding { endHold() }
+            })
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func endHold() {
+        holding = false
+        room.playing = false
+    }
+
+    private func proxyTile(_ image: CGImage, placement: CGRect, scale: CGFloat) -> some View {
+        Darkroom.canvas.overlay {
+            Image(decorative: image, scale: 1).resizable()
+                .frame(width: placement.width * scale, height: placement.height * scale)
+                .position(x: placement.midX * scale, y: placement.midY * scale)
+        }
+    }
+
+    private func tile(geometry: CropGeometry, scale: CGFloat) -> some View {
+        let frame = geometry.resolve(touching ? movement : current).image
+        let nearest = strip.nearest(to: time)
+        let image = previewTime != nil && frames.indices.contains(nearest) ? frames[nearest] : touching ? proxy : nil
+        return ZStack {
+            if let image {
+                proxyTile(image, placement: frame, scale: scale)
+            } else { Color.clear }
+            Rectangle().strokeBorder(Darkroom.amber, lineWidth: 1.5)
+            if touching {
+                GridLines().stroke(.white.opacity(0.48), lineWidth: 0.5)
+            }
+        }
+        .clipped()
+        .contentShape(Rectangle())
+        .gesture(transform(in: geometry, scale: scale), isEnabled: proxy != nil && !voiceOver && !switchControl)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("第 \(slot + 1) 格的取景")
+        .accessibilityValue(geometry.resolve(current).zoom.formatted(.percent.precision(.fractionLength(0))))
+        .accessibilityAdjustableAction { action in
+            zoom(action == .increment ? 1.08 : 1 / 1.08, in: geometry)
+        }
+        .accessibilityIdentifier("panel.crop")
+    }
+
+    private func transform(in geometry: CropGeometry, scale: CGFloat) -> some Gesture {
+        let both = DragGesture(minimumDistance: 4)
+            .simultaneously(with: MagnifyGesture(minimumScaleDelta: 0.01))
+        func result(_ value: SimultaneousGesture<DragGesture, MagnifyGesture>.Value) -> TileCrop? {
+            let drag = value.first?.translation ?? .zero
+            let anchor = value.second?.startAnchor ?? .center
+            return geometry.adjust(current,
+                translation: CGSize(width: drag.width / scale, height: drag.height / scale),
+                magnification: value.second?.magnification ?? 1, anchor: CGPoint(x: anchor.x, y: anchor.y))
+        }
+        return both.updating($movement) { value, state, _ in state = result(value) }
+            .updating($touching) { _, active, _ in active = true }
+            .onEnded { value in commit(result(value)) }
+    }
+
+    private func zoom(_ amount: CGFloat, in geometry: CropGeometry) {
+        commit(geometry.adjust(current, translation: .zero, magnification: amount))
+    }
+
+    private func commit(_ crop: TileCrop?) {
+        guard ready, room.edit == edit, !room.playing, crop != current else { return }
+        let guide = geometry
+        room.change { $0.setCrop(crop, slot: slot) }
+        if let guide, let proxy, let updated = room.edit, updated != edit {
+            settling = PendingCrop(edit: updated, geometry: guide, image: proxy)
+        }
+    }
+
+    private var tools: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 8) {
+                Picker("调整内容", selection: $timeline) {
+                    Text("取景").tag(false)
+                    Text("调帧").tag(true)
+                }.pickerStyle(.segmented).frame(maxWidth: 230, minHeight: 44)
+                if !timeline, let geometry {
+                    Button { zoom(1 / 1.12, in: geometry) } label: {
+                        Image(systemName: "minus.magnifyingglass").frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("缩小画面")
+                    .disabled(geometry.resolve(current).zoom <= 1)
+                    Button { zoom(1.12, in: geometry) } label: {
+                        Image(systemName: "plus.magnifyingglass").frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("放大画面")
+                    .disabled(geometry.resolve(current).zoom >= geometry.maximumZoom)
+                }
+            }
+            Group {
+                if timeline {
+                    if adjustable {
+                        FrameStrip(images: frames, time: Binding(get: { time }, set: { previewTime = $0 }),
+                                   scale: strip, commit: { value in
+                            previewTime = nil
+                            guard ready, room.edit == edit else { return }
+                            let suggestion = shot?.peak ?? 0.9
+                            room.seek(FrameStripScale.sameMoment(value, suggestion) ? nil : value, slot: slot)
+                        })
+                    } else { Text("可调时间不足一帧，已保留当前时刻。").font(.footnote) }
+                } else if candidates.count > 1 {
+                    Alternatives(room: room, slot: slot, indices: candidates, selectedIndex: index)
+                } else {
+                    Button("还原这格的建议") { room.change { $0.restorePanel(slot) } }
+                        .disabled(!override).foregroundStyle(Darkroom.amber).frame(minHeight: 44)
+                }
+            }.frame(minHeight: 52)
+            Text(timeline ? "\(time.formatted(.number.precision(.fractionLength(2)))) 秒 · 更多菜单可逐帧微调" :
+                failed ? "预览暂不可用，可通过更多菜单调整位置" :
+                candidates.count > 1 ? "拖动或捏合取景 · 轻点底片换格" : "拖动或捏合画面调整取景")
+                .font(.footnote).monospacedDigit().foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+        }
+        .padding(.horizontal, 16).padding(.bottom, 8)
+        .disabled(!ready || room.playing)
+        .onChange(of: timeline) { _, _ in previewTime = nil }
+    }
+}
+
+private struct GridLines: Shape {
+    func path(in rect: CGRect) -> Path {
+        var result = Path()
+        for step in [CGFloat(1) / 3, CGFloat(2) / 3] {
+            result.move(to: CGPoint(x: rect.width * step, y: 0))
+            result.addLine(to: CGPoint(x: rect.width * step, y: rect.height))
+            result.move(to: CGPoint(x: 0, y: rect.height * step))
+            result.addLine(to: CGPoint(x: rect.width, y: rect.height * step))
+        }
+        return result
+    }
+}
+
+private struct Alternatives: View {
+    let room: Room
+    let slot: Int
+    let indices: [Int]
+    let selectedIndex: Int
+    @State private var scrollTarget: Int?
+    @Environment(\.scenePhase) private var phase
+    @State private var thumbnails = [Int: CGImage]()
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 6) {
+                ForEach(indices, id: \.self) { i in
+                    let selected = selectedIndex == i
+                    Button { room.choose(i, slot: slot) } label: {
+                        ZStack {
+                            if let image = thumbnails[i] {
+                                Image(decorative: image, scale: 1).resizable().scaledToFit()
+                            } else { Text("\(i + 1)").font(.footnote) }
+                        }
+                        .frame(width: 68, height: 48)
+                        .background(Color.secondary.opacity(0.12))
+                        .overlay { if selected { Rectangle().strokeBorder(Darkroom.amber, lineWidth: 2) } }
+                        .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("导入第 \(i + 1) 张")
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .disabled(selected)
+                }
+            }
+            .scrollTargetLayout()
+        }
+        .scrollIndicators(.hidden)
+        .defaultScrollAnchor(.center, for: .alignment)
+        .scrollPosition(id: $scrollTarget, anchor: .center)
+        .onChange(of: slot, initial: true) { _, _ in scrollTarget = selectedIndex }
+        .task(id: phase == .active ? indices : []) {
+            guard phase == .active, let direction = room.direction else { thumbnails = [:]; return }
+            thumbnails = thumbnails.filter { indices.contains($0.key) }
+            for i in indices where thumbnails[i] == nil {
+                guard !Task.isCancelled, let url = room.movie(for: i) else { return }
+                let time = room.edit?.peaks[i] ?? direction.shots[i].peak
+                let image = try? await Loupe.frame(url, time: time, maximum: 160)
+                guard !Task.isCancelled, phase == .active else { return }
+                thumbnails[i] = image
+            }
+        }
+    }
+}

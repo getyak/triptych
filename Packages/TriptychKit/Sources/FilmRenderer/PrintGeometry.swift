@@ -17,9 +17,16 @@ public struct Exposure: Sendable {
 
     public let prefersPortrait: Bool
     public let focalArea: CGRect?
+    public let grade: TileGrade
+    public let crop: TileCrop?
+    public let geometry: CropGeometry?
 
     public init(pair: LivePair, peak: Double, protectedArea: CGRect?, prefersPortrait: Bool = false,
-                focalArea: CGRect? = nil) {
+                focalArea: CGRect? = nil, grade: TileGrade = .identity,
+                crop: TileCrop? = nil, geometry: CropGeometry? = nil) {
+        self.grade = grade
+        self.crop = crop
+        self.geometry = geometry
         self.focalArea = focalArea
         self.prefersPortrait = prefersPortrait
         self.pair = pair
@@ -111,7 +118,11 @@ public enum PrintGeometry {
     /// Normalized top-left crop of the upright source actually printed inside
     /// a panel from frames(). Matte surrounding protected subjects is excluded.
     public static func visibleSource(in source: CGSize, panel: CGRect, protectedArea: CGRect?,
-                                     focalArea: CGRect?) throws -> CGRect {
+                                     focalArea: CGRect?, crop: TileCrop? = nil) throws -> CGRect {
+        if let crop {
+            return try CropGeometry(source: source, panel: panel, people: protectedArea,
+                                    focus: focalArea).resolve(crop).visible
+        }
         let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
         guard source.width.isFinite, source.height.isFinite, source.width > 0, source.height > 0,
               panel.size.width > 0, panel.size.height > 0, canvas.contains(panel) else {
@@ -205,23 +216,15 @@ public enum PrintGeometry {
 /// Choose a shared output frame so that each peak is sampled exactly at the
 /// marker. Intersect the feasible intervals before shortening the print.
 struct FrameWindow {
-    static let ticks = Timeline.timeScale / 30
+    static let ticks = MovieWindow.ticks
     let count: Int
     let cover: Int
     let starts: [Int]
 
     init(lengths: [Int], peaks: [Int]) throws {
-        guard !peaks.isEmpty, peaks.count == lengths.count,
-              zip(lengths, peaks).allSatisfy({ $0 > 0 && (0..<$0).contains($1) }) else {
-            throw FilmError.unsupportedTiming
-        }
-        let before = (peaks.min() ?? 0) / Self.ticks
-        let after = (zip(lengths, peaks).map(-).min() ?? 0) / Self.ticks
-        let count = min(72, before + after)
-        guard count >= 54, after > 0 else { throw FilmError.unsupportedTiming }
-        let cover = min(before, max(count / 2, count - after))
-        self.count = count
-        self.cover = cover
-        starts = peaks.map { $0 - cover * Self.ticks }
+        guard let window = MovieWindow(lengths: lengths, peaks: peaks) else { throw FilmError.unsupportedTiming }
+        count = window.count
+        cover = window.cover
+        starts = window.starts
     }
 }

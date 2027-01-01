@@ -51,6 +51,16 @@ struct Receipt: View {
                 }
                 Text(edit.layout == .best ? "时间从原片动态开始算起。" : "由多个真实时刻合成。时间从每段原片的动态开始算起。")
                     .font(.footnote)
+                Toggle(isOn: Binding(get: { room.learnsMood }, set: room.rememberMood)) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("记住常用氛围").font(.body)
+                        Text("仅在本机参考最近 8 次保存，为新稿预选氛围。关闭即清除。")
+                            .font(.footnote)
+                    }
+                }
+                .frame(minHeight: 44)
+                .disabled(room.updatingPreference || room.saving)
+                .accessibilityIdentifier("receipt.preference")
                 if !room.pending {
                     let saved = room.saved
                     Button { request(saved ? .share : .save) } label: {
@@ -357,10 +367,11 @@ private struct FramingMask: View {
     }
 }
 
-private struct FrameStrip: View {
+struct FrameStrip: View {
     let images: [CGImage]
     @Binding var time: Double
     let scale: FrameStripScale
+    var commit: ((Double) -> Void)? = nil
 
     var body: some View {
         GeometryReader { box in
@@ -382,6 +393,8 @@ private struct FrameStrip: View {
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
                 time = scale.time(at: drag.location.x, width: width)
+            }.onEnded { drag in
+                commit?(scale.time(at: drag.location.x, width: width))
             })
         }
         .frame(height: 46)
@@ -391,12 +404,14 @@ private struct FrameStrip: View {
         .accessibilityValue("\(time.formatted(.number.precision(.fractionLength(2)))) 秒")
         .accessibilityAdjustableAction { action in
             let delta = (action == .increment ? 1.0 : -1.0) / 30
-            time = min(scale.range.upperBound, max(scale.range.lowerBound, time + delta))
+            let value = min(scale.range.upperBound, max(scale.range.lowerBound, time + delta))
+            time = value
+            commit?(value)
         }
     }
 }
 
-private enum Loupe {
+enum Loupe {
     @concurrent static func strip(_ url: URL, scale: FrameStripScale) async throws -> [CGImage] {
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw PhotoIssue.invalid }
@@ -415,14 +430,14 @@ private enum Loupe {
         return frames
     }
 
-    @concurrent static func frame(_ url: URL, time: Double) async throws -> CGImage {
+    @concurrent static func frame(_ url: URL, time: Double, maximum: CGFloat = 720) async throws -> CGImage {
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw PhotoIssue.invalid }
         let range = try await track.load(.timeRange)
         try Task.checkCancellation()
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = CGSize(width: 720, height: 720)
+        generator.maximumSize = CGSize(width: maximum, height: maximum)
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = .zero
         let requested = max(.zero, range.start) + CMTime(seconds: time, preferredTimescale: 60_000)

@@ -109,7 +109,7 @@ progress{accent-color:var(--amber);width:100%;height:6px}
   <p>只看今天和昨天拍摄的实况，仅限开启后拍摄且允许读取的照片。随时可以关闭。</p>
   <div class="row">作品提醒<span>关闭</span></div>
   <button class="white" data-next="home" style="margin-top:auto">开启</button>
-  <button class="plain" data-next="first">暂不开启</button>
+  <button class="plain" id="cancelSetup">暂不开启</button>
  </section>
  <section id="home" class="screen">
   <div class="row"><span class="brand">Triptych</span><span class="stamp">周六傍晚</span>
@@ -282,9 +282,13 @@ byId('picker').onclose = () => {
  show('active','picker');
  byId('active').querySelector('button').focus();
 };
+byId('cancelSetup').onclick = () => {
+ show(disabled ? 'home' : 'first','cancelSetup');
+ (disabled ? byId('settings') : byId('first').querySelector('button')).focus();
+};
 byId('settings').onclick = () => {
  if (!byId('off').hidden) {
-  show('choose');
+  show('choose','settings');
   document.querySelector('#choose input:checked').focus();
   return;
  }

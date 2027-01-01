@@ -49,6 +49,12 @@ public struct PrintSession: Codable, Sendable {
             }
     }
 
+    /// A read-only snapshot for the layout picker. Switching the live session
+    /// just to draw a mark would also change its undo target.
+    public func edit(for layout: PrintLayout) -> PrintEdit? {
+        layout == current.layout ? current : others[layout]
+    }
+
     public mutating func select(_ layout: PrintLayout) {
         guard let next = others.removeValue(forKey: layout) else { return }
         others[current.layout] = current

@@ -63,7 +63,11 @@ struct DarkroomView: View {
             Button("移除本地草稿", role: .destructive) { room.finish() }
             Button("继续编辑", role: .cancel) {}
         } message: {
-            Text("移除草稿会丢失未保存的调整。相册里的原片和已存作品都会保留。")
+            if room.pending {
+                Text("移除后将丢失本地调整和待确认的保存记录。相册里的照片不受影响。")
+            } else {
+                Text("另选实况会保留这组和所有调整。移除草稿会丢失未保存的调整，不影响相册。")
+            }
         }
     }
 
@@ -241,9 +245,20 @@ private struct PrivateSurface: ViewModifier {
     }
 }
 
+private extension Room.RecentRoll {
+    var state: String? { wasSaved.map { $0 ? "已保存" : "草稿" } }
+    var title: String { "上一组 · \(count) 张" + (state.map { " · \($0)" } ?? "") }
+    var spokenValue: String { "\(count) 张实况" + (state.map { "，\($0)" } ?? "") }
+}
+
 struct QueueMenu: View {
     let room: Room
     var compact = false
+    @State private var choosing = false
+    @Environment(\.dynamicTypeSize) private var type
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
+    private var useSheet: Bool { type.isAccessibilitySize || voiceOver || switchControl }
     private var title: String {
         if room.count == 0 { return "继续已有旅程（\(room.queued.count)）" }
         if compact { return "切换旅程 · \(room.queued.count)" }
@@ -251,28 +266,92 @@ struct QueueMenu: View {
     }
 
     var body: some View {
-        if let previous = room.previousRoll, room.queued == [previous] {
+        if let previous = room.recentRolls.first, previous.id == room.previousRoll, room.queued == [previous.id] {
             Button {
-                room.openQueued(previous)
+                room.openQueued(previous.id)
             } label: {
-                Label("回到上一组", systemImage: "arrow.uturn.backward")
-                    .font(.subheadline.weight(.medium)).frame(minHeight: 44)
+                Label(previous.title, systemImage: "arrow.uturn.backward")
+                    .font(.subheadline.weight(.medium))
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 16).frame(minHeight: 48).contentShape(Rectangle())
             }
-            .buttonStyle(.glass)
+            .buttonStyle(.plain).filmGlass()
+            .accessibilityLabel("回到上一组")
+            .accessibilityValue(previous.spokenValue)
             .accessibilityHint("保留当前草稿，回到刚才的旅程")
         } else {
-            Menu {
-                ForEach(Array(room.queued.enumerated().reversed()), id: \.element) { index, id in
-                    Button(id == room.previousRoll ? "第 \(index + 1) 组 · 上一组" : "第 \(index + 1) 组") {
-                        room.openQueued(id)
-                    }
-                }
+            Button {
+                choosing = true
             } label: {
                 Label(title, systemImage: "tray.full")
-                    .font(.subheadline.weight(.medium)).frame(minHeight: 44)
+                    .font(.subheadline.weight(.medium))
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 16).frame(minHeight: 48).contentShape(Rectangle())
             }
-            .buttonStyle(.glass)
+            .buttonStyle(.plain).filmGlass()
             .accessibilityLabel(room.count == 0 ? title : "保留草稿，切换旅程，另有 \(room.queued.count) 组")
+            .popover(isPresented: $choosing) {
+                VStack(spacing: 0) {
+                    if useSheet {
+                        Button(role: .cancel) { choosing = false } label: {
+                            Text("取消").font(.body.weight(.medium))
+                                .frame(maxWidth: .infinity, minHeight: 48)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.vertical, 8)
+                        Divider()
+                    }
+                    choices
+                }
+                .roomPrivacy()
+                .presentationCompactAdaptation(useSheet ? .sheet : .popover)
+                .preferredColorScheme(.dark)
+            }
         }
+    }
+
+    private var choices: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(room.queued.enumerated().reversed()), id: \.element) { index, id in
+                    let info = room.recentRolls.first { $0.id == id }
+                    let name = room.previousRoll == id ? "上一组" : "第 \(index + 1) 组"
+                    Button {
+                        choosing = false
+                        room.openQueued(id)
+                    } label: {
+                        HStack(spacing: 12) {
+                            if let thumbnail = info?.thumbnail {
+                                Image(decorative: thumbnail, scale: 3)
+                                    .clipShape(.rect(cornerRadius: 4))
+                            } else {
+                                Image(systemName: "photo.stack")
+                                    .frame(width: 27, height: 48).accessibilityHidden(true)
+                            }
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(info.map { "\(name) · \($0.count) 张" } ?? name)
+                                    .font(.body.weight(.medium))
+                                if let info, let state = info.state {
+                                    Text([info.mood?.title, state].compactMap { $0 }.joined(separator: " · "))
+                                        .font(.subheadline).foregroundStyle(.secondary)
+                                }
+                            }
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 62, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.vertical, type.isAccessibilitySize ? 8 : 0)
+                }
+            }
+            .padding(.horizontal, 18).padding(.vertical, 8)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(idealWidth: 250, idealHeight: CGFloat(min(room.queued.count, 5)) * 64 + 16)
     }
 }

@@ -23,7 +23,7 @@ final class Room {
     private var work: Task<Void, Never>?
     private var folder: URL?
     private var pair: LivePair?
-    private var printedRecipe: PrintRecipe?
+    private var previewRecipe: PrintRecipe?
     private(set) var direction: Direction?
     private(set) var draft: Draft?
     private(set) var preview: CGImage?
@@ -54,6 +54,15 @@ final class Room {
     var focused = false
     var adjusting: Int?
     private(set) var queued: [UUID] = []
+    struct RecentRoll {
+        let id: UUID
+        let count: Int
+        let wasSaved: Bool?
+        let mood: Mood?
+        let thumbnail: CGImage?
+    }
+    // Only keep small previews of drafts the user opened in this session.
+    private(set) var recentRolls: [RecentRoll] = []
     private(set) var previousRoll: UUID?
     private var query = UUID()
     private var grace: UIBackgroundTaskIdentifier = .invalid
@@ -63,10 +72,13 @@ final class Room {
     /// saved state. Undo and reopening can restore that state without a write.
     private(set) var saveNotice: UUID?
     private(set) var frameNotice: String?
-    var saved: Bool {
-        guard let recipe = printedRecipe else { return false }
-        return draft?.isSaved(recipe) == true
+    private var previewSaved: Bool? {
+        guard let recipe = previewRecipe else { return nil }
+        return draft?.isSaved(recipe)
     }
+    /// A match against a prior Photos transaction does not grant permission to
+    /// share. Playback and output actions still require the validated live pair.
+    var saved: Bool { previewSaved == true }
     var soundSlot: Int? {
         guard let edit, let direction else { return nil }
         let lead = edit.layout == .triptych ? 1 : 0
@@ -367,7 +379,7 @@ final class Room {
         pair = nil
         saveNotice = nil
         frameNotice = nil
-        printedRecipe = nil
+        previewRecipe = nil
         #if DEBUG
         if !first { measurements.start(.edit) }
         #endif
@@ -396,6 +408,9 @@ final class Room {
                 guard revision == id else { return }
                 displayedPanels = plan.frames
                 displayedEdit = edit
+                // Keep the saved label stable even when switching before the
+                // paired movie has finished rendering.
+                previewRecipe = recipe
                 preview = image
                 if foreground, let onPreview { dial.fire(onPreview) }
                 #if DEBUG
@@ -414,7 +429,6 @@ final class Room {
                 try Task.checkCancellation()
                 guard id == revision else { throw CancellationError() }
                 folder = directory
-                printedRecipe = recipe
                 pair = result
                 live = photo
                 if foreground, let slot, edit.indices.indices.contains(slot) {
@@ -455,7 +469,7 @@ final class Room {
 
     func save() {
         guard !saving, !saved, !pending, !busy, !closing, live != nil,
-              let pair, let roll, let recipe = printedRecipe,
+              let pair, let roll, let recipe = previewRecipe,
               var copy = draft else { return }
         playing = false
         frameNotice = nil
@@ -492,9 +506,22 @@ final class Room {
         }
     }
 
+    @concurrent private static func queueThumbnail(_ image: CGImage?) async -> CGImage? {
+        guard let image, let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let bitmap = CGContext(data: nil, width: 81, height: 144, bitsPerComponent: 8,
+                                     bytesPerRow: 0, space: space,
+                                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        bitmap.interpolationQuality = .high
+        bitmap.draw(image, in: CGRect(x: 0, y: 0, width: 81, height: 144))
+        return bitmap.makeImage()
+    }
+
     func finish(switchingTo next: UUID? = nil) {
         guard !saving, !closing, let roll else { return }
         closing = true
+        let match = previewSaved
+        let image = next != nil && match != nil ? preview : nil
+        let mood = match != nil ? edit?.mood : nil
         dial.cancelPending()
         saveNotice = nil
         frameNotice = nil
@@ -511,6 +538,7 @@ final class Room {
             await work?.value
             do {
                 let replacement: ImportedRoll?
+                let thumbnail = await Self.queueThumbnail(image)
                 if let next {
                     if let draft { try await files.record(draft, id: roll.id) }
                     replacement = try await inbox.switchRoll(from: roll, to: next)
@@ -527,11 +555,17 @@ final class Room {
                 displayedPanels = []
                 displayedEdit = nil
                 pair = nil
-                printedRecipe = nil
+                previewRecipe = nil
                 await files.retire(folder)
                 folder = nil
                 direction = nil
                 draft = nil
+                recentRolls.removeAll { $0.id == roll.id || $0.id == replacement?.id }
+                if replacement != nil {
+                    recentRolls.insert(RecentRoll(id: roll.id, count: roll.pairs.count,
+                                                  wasSaved: match, mood: mood, thumbnail: thumbnail), at: 0)
+                    if recentRolls.count > 12 { recentRolls.removeLast() }
+                }
                 previousRoll = replacement == nil ? nil : roll.id
                 self.roll = replacement
                 focused = false

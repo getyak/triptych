@@ -88,7 +88,7 @@ struct StartView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("自动挑选\(scope.title)的实况")
-                .accessibilityHint("从允许访问的照片中取最近 30 张实况")
+                .accessibilityHint("在允许的范围内分时段挑选最多 30 张实况")
                 .accessibilityIdentifier("start.\(scope.rawValue)")
             }
         }

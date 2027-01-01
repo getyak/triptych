@@ -17,6 +17,23 @@ final class Room {
     private let renderer = DarkroomRenderer()
     let dial = Dial()
     private var roll: ImportedRoll?
+    private var preference: MoodPreference?
+    private(set) var updatingPreference = false
+    var learnsMood: Bool { preference != nil }
+
+    func rememberMood(_ enabled: Bool) {
+        guard !saving, !updatingPreference, enabled != learnsMood else { return }
+        updatingPreference = true
+        Task {
+            defer { updatingPreference = false }
+            let value = enabled ? MoodPreference() : nil
+            do {
+                try await files.setPreference(value)
+                preference = value
+            } catch { alert = "氛围偏好没有更改，请重试。" }
+        }
+    }
+
     private var started = false
     private var foreground = false
     private var revision = UUID()
@@ -28,6 +45,7 @@ final class Room {
     private(set) var draft: Draft?
     private(set) var preview: CGImage?
     private(set) var displayedPanels: [CGRect] = []
+    private(set) var displayedExposures: [Exposure] = []
     private(set) var displayedEdit: PrintEdit?
     private(set) var live: PHLivePhoto?
     private(set) var progress = 0
@@ -231,6 +249,7 @@ final class Room {
                 if !started {
                     await light.reconcile()
                     try await files.begin()
+                    preference = await files.loadPreference()
                     started = true
                 }
                 try Task.checkCancellation()
@@ -261,11 +280,20 @@ final class Room {
                 }
                 try Task.checkCancellation()
                 var initial = try PrintSession(order: Dictionary(uniqueKeysWithValues:
-                    PrintLayout.allCases.map { ($0, result.indices(for: $0)) }), count: result.shots.count)
+                    PrintLayout.allCases.map { ($0, result.indices(for: $0)) }), count: result.shots.count,
+                    lockPanels: true, initialMood: preference?.suggestion ?? .automatic)
                 initial.select(roll.initialLayout)
                 let stored = try await files.restore(roll.id, durations: result.shots.map(\.duration))
                 guard id == revision else { return }
-                draft = stored ?? Draft(session: initial)
+                if let stored {
+                    draft = stored
+                } else {
+                    let reference = result.indices(for: .triptych)[1]
+                    let colors = try await matchRoll(pairs: roll.pairs, direction: result, reference: reference)
+                    try Task.checkCancellation()
+                    guard id == revision else { return }
+                    draft = Draft(session: initial, colorPlan: colors)
+                }
                 direction = result
                 develop(first: true)
             } catch {
@@ -319,7 +347,8 @@ final class Room {
         // A replacement or a new key frame gets feedback only once its preview is visible.
         let sameLayout = next.layout == previous.layout
         let replacement = sameLayout && next.indices != previous.indices
-        let reframed = sameLayout && next.peaks != previous.peaks
+        let reframed = sameLayout && (next.peaks != previous.peaks ||
+            next.indices.indices.contains { next.crop(slot: $0) != previous.crop(slot: $0) })
         develop(onPreview: replacement ? .shutter : reframed ? .latch : nil, restoring: slot)
     }
 
@@ -329,6 +358,46 @@ final class Room {
         var changed = false
         change { changed = $0.replace(slot: slot, alternatives: choices) }
         if !changed { adjusting = slot }
+    }
+
+    func candidates(for slot: Int) -> [Int] {
+        guard let edit, let direction, edit.indices.indices.contains(slot) else { return [] }
+        let index = edit.indices[slot]
+        return ([index] + direction.alternatives(for: index).filter {
+            edit.layout == .contact || !edit.indices.contains($0)
+        }).sorted()
+    }
+
+    func choose(_ candidate: Int, slot: Int) {
+        guard candidates(for: slot).contains(candidate) else { return }
+        change { _ = $0.replace(slot: slot, alternatives: [candidate]) }
+    }
+
+    func strip(for slot: Int, scale: FrameStripScale) async throws -> [CGImage] {
+        guard let edit, let draft, displayedEdit == edit, displayedExposures.indices.contains(slot) else {
+            throw CancellationError()
+        }
+        let id = revision
+        let exposure = displayedExposures[slot]
+        let frames = try await Loupe.strip(exposure.pair.movie, scale: scale)
+        try Task.checkCancellation()
+        guard id == revision else { throw CancellationError() }
+        let result = try await renderer.strip(frames, grade: exposure.grade, mood: edit.mood, process: draft.filmProcess)
+        try Task.checkCancellation()
+        guard id == revision, !closing else { throw CancellationError() }
+        return result
+    }
+
+    func proxy(for slot: Int) async throws -> CGImage {
+        guard let edit, let draft, displayedEdit == edit, displayedExposures.indices.contains(slot) else {
+            throw CancellationError()
+        }
+        let id = revision
+        let exposure = displayedExposures[slot]
+        let result = try await renderer.proxy(exposure, mood: edit.mood, process: draft.filmProcess)
+        try Task.checkCancellation()
+        guard id == revision, !closing else { throw CancellationError() }
+        return result
     }
 
     func movie(for index: Int) -> URL? {
@@ -347,15 +416,19 @@ final class Room {
         let index = current.indices[slot]
         session.setPeak(seconds, slot: slot, duration: direction.shots[index].duration)
         guard session.current.peaks[index] == seconds else { throw FilmError.invalidPlan }
-        let detected = try await director.reframed(direction, for: session.current, pairs: roll.pairs)
+        let detected = try await director.reframed(direction, for: session.current, pairs: roll.pairs,
+                                                    checkMotion: draft.colorPlan != nil)
         try Task.checkCancellation()
         guard revision == tag, edit == current, adjusting == slot else { throw CancellationError() }
         let framing = draft.restoringFocus(in: detected, for: session.current)
-        let (plan, _) = try await compose(session.current, framing: framing, pairs: roll.pairs, draft: draft)
+        let (plan, _) = try await compose(session.current, framing: framing, pairs: roll.pairs, draft: draft, automatic: direction)
         try Task.checkCancellation()
         guard revision == tag, edit == current, adjusting == slot else { throw CancellationError() }
         let panels = plan.frames
         guard panels.indices.contains(slot) else { throw FilmError.invalidPlan }
+        if let geometry = plan.exposures[slot].geometry {
+            return geometry.resolve(session.current.crop(slot: slot)).visible
+        }
         let chosen = framing.shots[index]
         return try PrintGeometry.visibleSource(in: source, panel: panels[slot],
                                                protectedArea: chosen.protectedArea, focalArea: chosen.focalArea)
@@ -399,17 +472,19 @@ final class Room {
                 try Task.checkCancellation()
                 if !first { try await Task.sleep(for: .milliseconds(65)) }
                 update(id, .aligning, 52)
-                let detected = try await director.reframed(direction, for: edit, pairs: roll.pairs)
+                let detected = try await director.reframed(direction, for: edit, pairs: roll.pairs,
+                                                             checkMotion: draft.colorPlan != nil)
                 try Task.checkCancellation()
                 guard id == revision else { return }
                 let framing = draft.restoringFocus(in: detected, for: edit)
-                let (plan, recipe) = try await compose(edit, framing: framing, pairs: roll.pairs, draft: draft)
+                let (plan, recipe) = try await compose(edit, framing: framing, pairs: roll.pairs, draft: draft, automatic: direction)
                 try Task.checkCancellation()
                 guard revision == id else { return }
                 let image = try await renderer.preview(plan, mood: edit.mood)
                 try Task.checkCancellation()
                 guard revision == id else { return }
                 displayedPanels = plan.frames
+                displayedExposures = plan.exposures
                 displayedEdit = edit
                 // Keep the saved label stable even when switching before the
                 // paired movie has finished rendering.
@@ -486,6 +561,13 @@ final class Room {
                 copy.resolveSave(alreadySaved: true)
                 if foreground { saveNotice = UUID() }
                 dial.fire(.saved)
+                if var value = preference, !updatingPreference {
+                    value.record(copy.session.current.mood)
+                    do {
+                        try await files.setPreference(value)
+                        preference = value
+                    } catch { alert = "作品已保存，本次氛围偏好未能记下。" }
+                }
             } catch {
                 copy.resolveSave(alreadySaved: false)
                 notify(error)
@@ -556,6 +638,7 @@ final class Room {
                 live = nil
                 preview = nil
                 displayedPanels = []
+                displayedExposures = []
                 displayedEdit = nil
                 pair = nil
                 previewRecipe = nil
@@ -591,29 +674,4 @@ final class Room {
             }
         }
     }
-}
-
-/// Keep legacy splits through undo, including after a later save or a
-/// declined pending transaction. Preview and export share this decision.
-@concurrent private func compose(
-    _ edit: PrintEdit, framing: Direction, pairs: [LivePair], draft: Draft
-) async throws -> (PrintComposition, PrintRecipe) {
-    try Task.checkCancellation()
-    guard pairs.count == framing.shots.count,
-          let original = PrintRecipe(edit, in: framing, process: draft.filmProcess) else { throw FilmError.invalidPlan }
-    let exposures = edit.indices.map { index in
-        let shot = framing.shots[index]
-        return Exposure(pair: pairs[index], peak: edit.peaks[index] ?? shot.peak,
-                        protectedArea: shot.protectedArea, prefersPortrait: shot.prefersPortrait,
-                        focalArea: shot.focalArea)
-    }
-    let keepOriginal = draft.keepsOriginalFraming(original)
-    let sizes = keepOriginal ? [] : edit.indices.compactMap { framing.shots[$0].uprightSize }
-    let plan = PrintComposition(layout: edit.layout, exposures: exposures, sizes: sizes,
-                                process: draft.filmProcess)
-    guard let panels = plan.adjustedPanels else { return (plan, original) }
-    guard let recipe = PrintRecipe(edit, in: framing, adjustedPanels: panels, process: draft.filmProcess) else {
-        throw FilmError.invalidPlan
-    }
-    return (plan, recipe)
 }

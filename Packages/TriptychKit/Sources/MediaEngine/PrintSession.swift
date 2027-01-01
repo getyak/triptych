@@ -7,10 +7,54 @@ public struct PrintEdit: Codable, Sendable, Equatable {
     public fileprivate(set) var peaks: [Int: Double] = [:]
     public fileprivate(set) var mood: Mood = .automatic
     public fileprivate(set) var muted = false
+    /// These indices select the initial panel geometry, independent of later replacements.
+    public fileprivate(set) var framingSources: [Int]?
+    fileprivate var crops: [Int: TileCrop]?
+    fileprivate var parked: [Int: Double]?
+
+    /// The thumbnail drawer includes hidden sources, whose edits are not printed.
+    public func selectedTime(for index: Int) -> Double? {
+        peaks[index] ?? parked?[index]
+    }
+
+    public func crop(slot: Int) -> TileCrop? {
+        guard indices.indices.contains(slot) else { return nil }
+        return crops?[indices[slot]]
+    }
+
+    /// Edits on hidden alternatives must not invalidate a confirmed Photos write.
+    public var printed: Self {
+        var copy = self
+        // The recipe records actual adjusted panels. The source of the guide
+        // is only an editing aid, not another rendered pixel dependency.
+        copy.framingSources = nil
+        copy.parked = nil
+        copy.crops = crops?.filter { indices.contains($0.key) }
+        if copy.crops?.isEmpty == true { copy.crops = nil }
+        return copy
+    }
+
+    fileprivate mutating func move(to selection: [Int]) {
+        var all = parked ?? [:]
+        for (i, time) in peaks { all[i] = time }
+        indices = selection
+        peaks = all.filter { selection.contains($0.key) }
+        parked = all.filter { !selection.contains($0.key) }
+        if parked?.isEmpty == true { parked = nil }
+    }
 
     fileprivate func valid(count: Int, durations: [Double]?) -> Bool {
         layout.slots.contains(indices.count) && Set(indices).count == indices.count
             && indices.allSatisfy { (0..<count).contains($0) }
+            && (framingSources.map { ids in
+                ids.count == indices.count && Set(ids).count == ids.count
+                    && ids.allSatisfy { (0..<count).contains($0) }
+            } ?? true)
+            && (crops?.allSatisfy { (0..<count).contains($0.key) && $0.value.isValid } ?? true)
+            && (parked?.allSatisfy { key, time in
+                (0..<count).contains(key) && !indices.contains(key) && time.isFinite && time >= 0.9
+                    && (durations.map { time <= $0[key] - 0.9 } ?? true)
+            } ?? true)
             && peaks.allSatisfy { key, value in
                 indices.contains(key) && value.isFinite && value >= 0.9
                     && (durations.map { value <= $0[key] - 0.9 } ?? true)
@@ -24,11 +68,14 @@ public struct PrintSession: Codable, Sendable, Equatable {
     private var history: [PrintLayout: [PrintEdit]] = [:]
     private let count: Int
 
-    public init(order: [PrintLayout: [Int]], count: Int) throws {
+    public init(order: [PrintLayout: [Int]], count: Int, lockPanels: Bool = false,
+                initialMood: Mood = .automatic) throws {
         guard Journey.size.contains(count) else { throw ImportFailure.count(count) }
         var edits = [PrintLayout: PrintEdit]()
         for layout in PrintLayout.allCases {
-            let edit = PrintEdit(layout: layout, indices: order[layout] ?? [])
+            var edit = PrintEdit(layout: layout, indices: order[layout] ?? [])
+            edit.mood = initialMood
+            if lockPanels { edit.framingSources = edit.indices }
             guard edit.valid(count: count, durations: nil) else { throw ImportFailure.unavailable }
             edits[layout] = edit
         }
@@ -78,13 +125,14 @@ public struct PrintSession: Codable, Sendable, Equatable {
         current = next
     }
 
-    public enum UndoKind: Sendable, Equatable { case replacement, mood, frame, sound }
+    public enum UndoKind: Sendable, Equatable { case replacement, mood, frame, sound, crop }
 
     /// Inspect the actual undo stack so an open draft and a restored one
     /// describe the same operation, without persisting a second history.
     public var undoKind: UndoKind? {
         guard let last = history[current.layout]?.last else { return nil }
         if last.indices != current.indices { return .replacement }
+        if last.crops != current.crops { return .crop }
         if last.peaks != current.peaks { return .frame }
         if last.mood != current.mood { return .mood }
         if last.muted != current.muted { return .sound }
@@ -139,6 +187,34 @@ public struct PrintSession: Codable, Sendable, Equatable {
         change { $0.peaks[$0.indices[slot]] = seconds }
     }
 
+    public mutating func setCrop(_ crop: TileCrop?, slot: Int) {
+        guard current.indices.indices.contains(slot), crop?.isValid != false else { return }
+        change { edit in
+            var values = edit.crops ?? [:]
+            values[edit.indices[slot]] = crop
+            edit.crops = values.isEmpty ? nil : values
+        }
+    }
+
+    public mutating func restorePanel(_ slot: Int) {
+        guard current.indices.indices.contains(slot) else { return }
+        change { edit in
+            let source = edit.indices[slot]
+            edit.peaks[source] = nil
+            edit.crops?[source] = nil
+            if edit.crops?.isEmpty == true { edit.crops = nil }
+        }
+    }
+
+    public mutating func arrange(_ selection: [Int]) {
+        guard current.layout == .triptych, selection.count == 3, Set(selection).count == 3,
+              selection.allSatisfy({ (0..<count).contains($0) }), current.indices != selection else { return }
+        change {
+            $0.move(to: selection)
+            $0.framingSources = selection
+        }
+    }
+
     @discardableResult
     public mutating func replace(slot: Int, alternatives: [Int]) -> Bool {
         guard current.indices.indices.contains(slot) else { return false }
@@ -146,8 +222,9 @@ public struct PrintSession: Codable, Sendable, Equatable {
         let choices = alternatives.filter { (0..<count).contains($0) && $0 != old }
         if let next = choices.first(where: { !current.indices.contains($0) }) {
             change {
-                $0.indices[slot] = next
-                $0.peaks.removeValue(forKey: old)
+                var indices = $0.indices
+                indices[slot] = next
+                $0.move(to: indices)
             }
         } else if current.layout == .contact, let other = choices.first,
                   let second = current.indices.firstIndex(of: other) {

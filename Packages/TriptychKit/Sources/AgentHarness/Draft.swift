@@ -8,13 +8,21 @@ public struct Draft: Codable, Sendable {
     public var pending: PrintRecipe?
     private var priorWrite: Bool?
     private var storedProcess: FilmProcess?
+    /// Older rolls must never acquire a new grade just by reopening them.
+    public private(set) var colorPlan: [TileGrade]?
+
+    public func grade(for index: Int, layout: PrintLayout) -> TileGrade {
+        guard layout != .best, let colorPlan, colorPlan.indices.contains(index) else { return .identity }
+        return colorPlan[index]
+    }
     public var filmProcess: FilmProcess { storedProcess ?? .original }
 
     // Missing only on pre-migration drafts. An explicit empty list prevents
     // later unadjusted prints (also v7) from becoming legacy on each reopen.
     private var originalSplits: [PrintRecipe]? = []
 
-    public init(session: PrintSession) {
+    public init(session: PrintSession, colorPlan: [TileGrade]? = nil) {
+        self.colorPlan = colorPlan
         self.session = session
         self.storedProcess = .refined
     }
@@ -46,6 +54,9 @@ public struct Draft: Codable, Sendable {
     public static func restore(_ data: Data) throws -> Draft {
         let decoder = JSONDecoder()
         if var draft = try? decoder.decode(Draft.self, from: data) {
+            if let colors = draft.colorPlan, colors.count != draft.session.summary?.count {
+                throw ImportFailure.unavailable
+            }
             if draft.originalSplits == nil {
                 // At most two existing compositions. Neither is proof of a
                 // successful write after saved or pending changes.
@@ -61,6 +72,9 @@ public struct Draft: Codable, Sendable {
         // Older development builds did not record all recipe dependencies.
         // Recover user edits, but never assert that a newly computed image is
         // the one in Photos. Still ask about an interrupted transaction.
+        // A malformed modern recipe is not a legacy draft.
+        struct Keys: Decodable { let colorPlan: [TileGrade]? }
+        if try decoder.decode(Keys.self, from: data).colorPlan != nil { throw ImportFailure.unavailable }
         struct Legacy: Decodable {
             let session: PrintSession
             let pending: Pending?

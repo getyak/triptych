@@ -7,6 +7,17 @@ import Testing
 @testable import FilmRenderer
 
 struct FilmTests {
+    @Test func oppositeManualEndpointsOnNinetyKHzTracksStayPrintable() throws {
+        let scale = CMTimeScale(Timeline.timeScale)
+        let duration = CMTime(value: 270001, timescale: 90000)
+        let length = Int(duration.convertScale(scale, method: .roundTowardZero).value)
+        let peaks = [0.9, duration.seconds - 0.9].map { Int(CMTime(seconds: $0, preferredTimescale: scale).value) }
+        let window = try FrameWindow(lengths: [length, length], peaks: peaks)
+        #expect(window.count == 54)
+        #expect(window.cover == 27)
+        #expect(window.starts[1] + window.count * FrameWindow.ticks <= length)
+    }
+
     @Test func softLightHasRealBlacksAndNightKeepsWarmHighlights() throws {
         let lab = FilmLab()
         let pair = try LivePair(still: URL(fileURLWithPath: "/test.jpg"),
@@ -380,6 +391,8 @@ extension FilmTests {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
         let source = try await fixture(in: directory)
+        let measured = try await ColorMatcher().grades(for: [source, source, source], reference: 1)
+        #expect(measured.count == 3 && measured[0] == measured[2])
         let renderer = DarkroomRenderer()
         for mood in Mood.allCases {
             let preview = try await renderer.preview(layout: .best, exposures: [source], mood: mood)
@@ -399,7 +412,13 @@ extension FilmTests {
         await #expect(throws: FilmError.invalidPair) {
             try await LiveMetadata.verify(pair, cover: .frame(35), duration: .frame(72), sound: true)
         }
-        let silent = try await renderer.render(layout: .triptych, exposures: [source, source, source],
+        let panel = PrintGeometry.frames(.triptych, count: 3)[0]
+        let geometry = try CropGeometry(source: CGSize(width: 108, height: 192), panel: panel,
+                                        people: nil, focus: nil)
+        let edited = Exposure(pair: source.pair, peak: source.peak, protectedArea: nil,
+                              grade: TileGrade(exposureEV: -0.35, warmthEV: -0.05),
+                              crop: TileCrop(x: 0.5, y: 0.7, zoom: 1), geometry: geometry)
+        let silent = try await renderer.render(layout: .triptych, exposures: [edited, source, source],
                                                mood: .automatic, audioIndex: nil, directory: directory) { _ in }
         #expect(silent.identifier != pair.identifier)
         try await LiveMetadata.verify(silent, cover: .frame(36), duration: .frame(72), sound: false)

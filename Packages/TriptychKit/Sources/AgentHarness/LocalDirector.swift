@@ -16,6 +16,12 @@ public actor LocalDirector {
         let area: CGRect?
         let people: CGRect?
     }
+    private struct MotionSample {
+        let movie: URL
+        let ticks: Int
+        let people: CGRect?
+    }
+    private var motionCache: [MotionSample] = []
     private var focusCache: [FocusSample] = []
     private var focusRevision = UUID()
 
@@ -24,11 +30,13 @@ public actor LocalDirector {
     public func clearFocusCache() {
         focusRevision = UUID()
         focusCache.removeAll()
+        motionCache.removeAll()
     }
 
     /// Only an explicit frame adjustment changes the automatic attention crop.
     /// User times are on the same 60 kHz track-relative clock as the renderer.
-    public func reframed(_ direction: Direction, for edit: PrintEdit, pairs: [LivePair]) async throws -> Direction {
+    public func reframed(_ direction: Direction, for edit: PrintEdit, pairs: [LivePair],
+                         checkMotion: Bool = false) async throws -> Direction {
         try Task.checkCancellation()
         guard pairs.count == direction.shots.count,
               edit.layout.slots.contains(edit.indices.count),
@@ -69,9 +77,56 @@ public actor LocalDirector {
             updates.append((index, sample.area, sample.people))
         }
 
+        var motion: [MotionSample] = []
+        if checkMotion {
+            let scale = CMTimeScale(Timeline.timeScale)
+            let lengths = edit.indices.map { index in
+                let shot = direction.automaticShots[index]
+                return shot.durationTicks ?? Int(CMTime(seconds: shot.duration, preferredTimescale: scale).value)
+            }
+            let peaks = edit.indices.map { index in
+                let peak = edit.peaks[index] ?? direction.automaticShots[index].peak
+                return Int(CMTime(seconds: peak, preferredTimescale: scale).value)
+            }
+            guard let window = MovieWindow(lengths: lengths, peaks: peaks) else {
+                throw ImportFailure.unavailable
+            }
+            for (slot, index) in edit.indices.enumerated() {
+                if edit.layout == .contact && slot > 0 { break }
+                let shot = direction.automaticShots[index]
+                let change = updates.firstIndex { $0.index == index }
+                var area = shot.protectedArea ?? .null
+                if let change, let manual = updates[change].people { area = area.union(manual) }
+                guard area != SubjectProtection.canvas else { continue }
+                let highRisk = !area.isNull || (shot.cues.motion?.strength ?? 0) >= 30
+                var inspected = shot.inspectedTicks
+                if edit.peaks[index] != nil { inspected.insert(peaks[slot]) }
+                let times = MotionSafety.samples(start: window.starts[slot], count: window.count,
+                                                 inspected: inspected, highRisk: highRisk)
+                let checked = try await checkBounds(movie: pairs[index].movie, ticks: times,
+                                                    revision: revision, deadline: deadline)
+                guard revision == focusRevision else { throw CancellationError() }
+                motion.append(contentsOf: checked)
+                for sample in checked {
+                    if let rect = sample.people { area = area.union(rect) }
+                }
+                guard !area.isNull else { continue }
+                let padded = MotionSafety.padded(area, highRisk: highRisk)
+                if let change { updates[change].people = padded }
+                else { updates.append((index, nil, padded)) }
+            }
+        }
+
         // Publish only a complete, uncancelled batch. Cache two full contact
         // sheets of geometry, including negative results, never media buffers.
         try Task.checkCancellation()
+        guard revision == focusRevision else { throw CancellationError() }
+        for sample in motion {
+            motionCache.removeAll { $0.movie == sample.movie && $0.ticks == sample.ticks }
+            motionCache.append(sample)
+        }
+        let motionCapacity = 12 * 12
+        if motionCache.count > motionCapacity { motionCache.removeFirst(motionCache.count - motionCapacity) }
         for sample in samples {
             focusCache.removeAll { $0.movie == sample.movie && $0.ticks == sample.ticks }
             focusCache.append(sample)
@@ -79,6 +134,48 @@ public actor LocalDirector {
         let capacity = 2 * PrintLayout.contact.slots.upperBound
         if focusCache.count > capacity { focusCache.removeFirst(focusCache.count - capacity) }
         return direction.applyingFocus(updates)
+    }
+
+    private func checkBounds(movie: URL, ticks: [Int], revision: UUID,
+                             deadline: ContinuousClock.Instant) async throws -> [MotionSample] {
+        var results = [MotionSample]()
+        var missing = [Int]()
+        for time in ticks {
+            if let cached = motionCache.first(where: { $0.movie == movie && $0.ticks == time }) {
+                if cached.people == SubjectProtection.canvas { return [cached] }
+                results.append(cached)
+            } else {
+                missing.append(time)
+            }
+        }
+        guard !missing.isEmpty else { return results }
+        try Self.check(deadline)
+        let asset = AVURLAsset(url: movie, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        let (range, _) = try await Self.videoRange(asset)
+        guard revision == focusRevision else { throw CancellationError() }
+        let generator = Self.generator(for: asset)
+        defer { generator.cancelAllCGImageGeneration() }
+        for time in missing {
+            try Self.check(deadline)
+            let target = range.start + CMTime(value: Int64(time), timescale: CMTimeScale(Timeline.timeScale))
+            let people: CGRect?
+            do {
+                let frame = try await generator.image(at: target)
+                guard revision == focusRevision else { throw CancellationError() }
+                try Self.check(deadline)
+                people = try await SubjectProtection.motionBounds(frame.image)
+            } catch {
+                try Self.check(deadline)
+                guard revision == focusRevision else { throw CancellationError() }
+                // A sample that cannot be measured never licenses a tighter crop.
+                people = SubjectProtection.canvas
+            }
+            guard revision == focusRevision else { throw CancellationError() }
+            try Self.check(deadline)
+            results.append(MotionSample(movie: movie, ticks: time, people: people))
+            if people == SubjectProtection.canvas { break }
+        }
+        return results
     }
 
     public func develop(_ pairs: [LivePair], progress: @Sendable (Double) -> Void) async throws -> Direction {
@@ -119,7 +216,8 @@ public actor LocalDirector {
         try Self.check(deadline)
         let size = CGRect(origin: .zero, size: natural).applying(transform).size
         let hasAudio: Bool
-        if let audio = try await asset.loadTracks(withMediaType: .audio).first {
+        let audioTrack = try await asset.loadTracks(withMediaType: .audio).first
+        if let audio = audioTrack {
             let (enabled, volume, audioRange) = try await audio.load(.isEnabled, .preferredVolume, .timeRange)
             let overlap = range.intersection(audioRange)
             hasAudio = enabled && volume > 0 && overlap.isValid && !overlap.isEmpty
@@ -146,6 +244,9 @@ public actor LocalDirector {
         var union = CGRect.null
         var portrait = false
         var previous: FrameFeatures?
+        var previousTime: Double?
+        var movements: [MotionCue.Sample] = []
+        var inspectedTicks = Set<Int>()
         var winner: Candidate?
         var selectedFrame: CGImage?
         for ticks in times.sorted() {
@@ -159,13 +260,22 @@ public actor LocalDirector {
             try Self.check(deadline)
             if let bounds = subjects.bounds { union = union.union(bounds) }
             let features = try FrameFeatures(frame.image)
-            defer { previous = features }
-            let pts = (frame.actualTime - range.start).seconds
+            let relative = frame.actualTime - range.start
+            let pts = relative.seconds
+            let movement = features.motion(from: previous)
+            if pts.isFinite, pts >= 0, pts < length {
+                inspectedTicks.insert(Int(relative.convertScale(scale, method: .default).value))
+                if let previousTime, let movement, (0.04...0.35).contains(pts - previousTime) {
+                    movements.append(.init(time: (previousTime + pts) / 2, measurement: movement))
+                }
+            }
+            previousTime = pts
+            previous = features
             let remaining = (range.end - frame.actualTime).seconds
             let margin = min(pts, remaining)
             guard pts.isFinite, margin >= 0.9 else { continue }
             let score = try Candidate(
-                shot: shot, features: features, subjects: subjects, previous: previous,
+                shot: shot, features: features, subjects: subjects, movement: movement,
                 pts: pts, margin: margin, preferred: preferred
             )
             if score.isPreferred(over: winner) {
@@ -180,11 +290,28 @@ public actor LocalDirector {
         if union.isNull, let selectedFrame {
             focalArea = try await Self.attention(in: selectedFrame, deadline: deadline)
         }
+        var cues = ShotCues()
+        cues.subject = winner.subject ?? focalArea
+        cues.motion = MotionCue.strongest(in: movements, peak: winner.pts)
+        if let selectedFrame, let color = ColorSample(selectedFrame) {
+            cues.warmth = color.warmth
+            cues.tint = color.tint
+        }
+        if let creation = try? await asset.load(.creationDate) {
+            cues.captured = try? await creation.load(.dateValue)
+        }
+        try Self.check(deadline)
+        if hasAudio, let audioTrack {
+            let center = range.start + CMTime(seconds: winner.pts, preferredTimescale: scale)
+            cues.sound = try? await SoundMeter.measure(asset, track: audioTrack, at: center)
+        }
+        try Self.check(deadline)
+        let durationTicks = Int(range.duration.convertScale(scale, method: .roundTowardZero).value)
         return Moment(peak: winner.pts, duration: length, cover: cover,
                       protectedArea: union.isNull ? nil : union, hasAudio: hasAudio,
                       score: winner.score, uprightSize: size, prefersPortrait: portrait && !union.isNull && union.height > 0.5,
                       focalArea: focalArea, people: winner.people, brightness: winner.brightness,
-                      fingerprint: winner.fingerprint)
+                      fingerprint: winner.fingerprint, cues: cues, durationTicks: durationTicks, inspectedTicks: inspectedTicks)
     }
 
     private static func videoRange(_ asset: AVAsset) async throws -> (CMTimeRange, AVAssetTrack) {
@@ -337,12 +464,13 @@ private struct Candidate {
     let people: Bool
     let brightness: Int
     let fingerprint: UInt64
+    let subject: CGRect?
 
-    init(shot: ShotID, features: FrameFeatures, subjects: SubjectProtection, previous: FrameFeatures?,
+    init(shot: ShotID, features: FrameFeatures, subjects: SubjectProtection, movement: FrameFeatures.Movement?,
          pts: Double, margin: Double, preferred: Double) throws {
         let headroom = Int(min(1, margin / 1.2) * 100)
         let balance = subjects.people ? (subjects.bounds.map { Int(100 - 100 * abs($0.midX - 0.5)) } ?? 50) : 50
-        let motion = features.motion(from: previous).map { ($0 + headroom) / 2 }
+        let motion = movement.map { ($0.score + headroom) / 2 }
         guard let evidence = Evidence(shot: shot, detail: features.detail, expression: subjects.expression,
                                       composition: balance, exposure: features.exposure, motion: motion,
                                       aesthetics: 50) else { throw ImportFailure.unavailable }
@@ -350,6 +478,7 @@ private struct Candidate {
         distance = abs(pts - preferred)
         score = evidence.score
         people = subjects.people
+        subject = subjects.people ? subjects.bounds : nil
         brightness = features.brightness
         fingerprint = features.fingerprint
     }

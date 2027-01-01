@@ -11,7 +11,7 @@ settings:
     SWIFT_VERSION: "6.0"
     SWIFT_STRICT_CONCURRENCY: complete
     MARKETING_VERSION: "0.1.0"
-    CURRENT_PROJECT_VERSION: "1"
+    CURRENT_PROJECT_VERSION: "2"
     PRODUCT_PREFIX: com.getyak.triptych
     TRIPTYCH_GROUP: group.$(PRODUCT_PREFIX)
     GENERATE_INFOPLIST_FILE: YES
@@ -32,12 +32,16 @@ targets:
   Triptych:
     type: application
     platform: iOS
-    sources: [App]
+    sources:
+      - App
+      - path: Config/PrivacyInfo.xcprivacy
+        buildPhase: resources
     settings:
       base:
         TARGETED_DEVICE_FAMILY: "1"
         PRODUCT_BUNDLE_IDENTIFIER: $(PRODUCT_PREFIX)
         CODE_SIGN_ENTITLEMENTS: Config/Shared.entitlements
+        INFOPLIST_FILE: Config/App.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
@@ -64,7 +68,10 @@ targets:
         product: AppIntentsKit
   TriptychShare:
     templates: [Extension]
-    sources: [Extensions/Share]
+    sources:
+      - Extensions/Share
+      - path: Config/PrivacyInfo.xcprivacy
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(PRODUCT_PREFIX).share

@@ -135,6 +135,7 @@ private struct StartView: View {
                         Button { room.today() } label: {
                             Text("用今天的照片").font(.callout.weight(.medium)).frame(minHeight: 44)
                         }.accessibilityHint("读取已允许访问的最近三十张今日实况")
+                        if !room.queued.isEmpty { QueueMenu(room: room) }
                     }.multilineTextAlignment(.center).padding(.horizontal, 23).padding(.bottom, 8)
                 }
                 .frame(minHeight: proxy.size.height)
@@ -243,10 +244,16 @@ private struct PrivateSurface: ViewModifier {
 struct QueueMenu: View {
     let room: Room
     var compact = false
+    private var title: String {
+        if room.count == 0 { return "继续已有旅程（\(room.queued.count)）" }
+        if compact { return "切换旅程 · \(room.queued.count)" }
+        return "保留草稿，切换旅程（\(room.queued.count)）"
+    }
+
     var body: some View {
         if let previous = room.previousRoll, room.queued == [previous] {
             Button {
-                room.finish(switchingTo: previous)
+                room.openQueued(previous)
             } label: {
                 Label("回到上一组", systemImage: "arrow.uturn.backward")
                     .font(.subheadline.weight(.medium)).frame(minHeight: 44)
@@ -257,16 +264,15 @@ struct QueueMenu: View {
             Menu {
                 ForEach(Array(room.queued.enumerated().reversed()), id: \.element) { index, id in
                     Button(id == room.previousRoll ? "第 \(index + 1) 组 · 上一组" : "第 \(index + 1) 组") {
-                        room.finish(switchingTo: id)
+                        room.openQueued(id)
                     }
                 }
             } label: {
-                Label(compact ? "切换旅程 · \(room.queued.count)" : "保留草稿，切换旅程（\(room.queued.count)）",
-                      systemImage: "tray.full")
+                Label(title, systemImage: "tray.full")
                     .font(.subheadline.weight(.medium)).frame(minHeight: 44)
             }
             .buttonStyle(.glass)
-            .accessibilityLabel("保留草稿，切换旅程，另有 \(room.queued.count) 组")
+            .accessibilityLabel(room.count == 0 ? title : "保留草稿，切换旅程，另有 \(room.queued.count) 组")
         }
     }
 }

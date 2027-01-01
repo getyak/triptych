@@ -253,3 +253,47 @@ private let intake = (0..<3).map { IntakeFrame(identifier: "mock-\($0)", stillTy
         #expect(try await inbox.pending() == [id])
     }
 }
+
+@Test func damagedActiveDraftDoesNotOutrankAHealthyDraftAcrossRelaunches() async throws {
+    try await withInbox { root in
+        let initial = ImportStore(root: root, process: UUID())
+        let first = try await initial.commit(populate(initial), frames: intake)
+        let work = try #require(try await initial.claim(id: first))
+        let broken = try await initial.commit(populate(initial), frames: intake)
+        let current = try await initial.switchRoll(from: work, to: broken)
+        let missingMovie = current.pairs[0].movie
+        try Data().write(to: missingMovie)
+        let reopened = ImportStore(root: root, process: UUID())
+        await #expect(throws: IntakeError.incomplete) { try await reopened.claim() }
+        #expect(try await reopened.pending() == [first])
+        let later = ImportStore(root: root, process: UUID())
+        let recovered = try #require(try await later.claim())
+        #expect(recovered.id == first)
+        let third = try await later.commit(populate(later), frames: intake)
+        _ = try await later.switchRoll(from: recovered, to: third)
+        let final = ImportStore(root: root, process: UUID())
+        let last = try #require(try await final.claim())
+        #expect(last.id == third)
+        // A resource that was temporarily unreadable may be opened explicitly.
+        try Data([1, 2, 3]).write(to: missingMovie)
+        #expect(try await final.switchRoll(from: last, to: broken).id == broken)
+    }
+}
+
+@Test func aNewSelectionAfterFailedRecoveryWinsTheNextColdStart() async throws {
+    try await withInbox { root in
+        let first = ImportStore(root: root, process: UUID())
+        let healthy = try await first.commit(populate(first), frames: intake)
+        let target = try await first.commit(populate(first), frames: intake)
+        let broken = try #require(try await first.claim(id: target))
+        try FileManager.default.removeItem(at: broken.pairs[1].still)
+        let reopened = ImportStore(root: root, process: UUID())
+        await #expect(throws: IntakeError.incomplete) { try await reopened.claim() }
+        #expect(try await reopened.pending() == [healthy])
+        let picked = try await reopened.commit(populate(reopened), frames: intake)
+        #expect(try await reopened.claim(id: picked)?.id == picked)
+        let last = ImportStore(root: root, process: UUID())
+        #expect(try await last.claim()?.id == picked)
+        #expect(try await last.pending() == [healthy, target])
+    }
+}

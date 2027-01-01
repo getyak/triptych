@@ -138,7 +138,7 @@ final class Room {
         let stamp = UUID()
         query = stamp
         Task {
-            guard let ids = try? await inbox.pending(), stamp == query, roll != nil else { return }
+            guard let ids = try? await inbox.pending(), stamp == query else { return }
             queued = ids
             if !ids.isEmpty { focused = false }
         }
@@ -149,6 +149,12 @@ final class Room {
     func pickerDismissed() {
         guard foreground, !picker, roll != nil, failure == nil, live == nil else { return }
         resume()
+    }
+
+    func openQueued(_ id: UUID) {
+        guard queued.contains(id), !picker, !saving, !closing else { return }
+        if roll == nil { load(preferred: id) }
+        else { finish(switchingTo: id) }
     }
 
     func chooseNext() {
@@ -220,6 +226,7 @@ final class Room {
                         if let next { try? await inbox.release(next, discard: false) }
                         return
                     }
+                    if target != nil, next == nil { throw IntakeError.lostLease }
                     roll = next
                 }
                 guard let roll else {
@@ -253,8 +260,10 @@ final class Room {
                 measurements.finish(complete: false)
                 #endif
                 light.end(.failed)
-                if roll == nil { notify(error) }
-                else {
+                if roll == nil {
+                    refreshQueue()
+                    notify(error)
+                } else {
                     switch error {
                     case DirectionFailure.coolingDown: failure = "手机温度偏高，稍后可以继续选片。"
                     case DirectionFailure.timedOut: failure = "选片时间过长，请稍后再试。"

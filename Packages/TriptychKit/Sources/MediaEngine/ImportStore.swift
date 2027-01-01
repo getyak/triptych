@@ -128,7 +128,7 @@ public actor ImportStore {
 
     /// Only the containing app consumes rolls. iOS runs one such process even
     /// with several scenes. A new launch may reclaim a previous process's lease.
-    private static let available = "(state='queued' OR (state='claimed' AND owner<>?))"
+    private static let available = "(state='queued' OR (state IN ('claimed','checking') AND owner<>?))"
 
     /// A snapshot, ordered by insertion. Claiming rechecks eligibility atomically.
     @available(iOSApplicationExtension, unavailable)
@@ -164,18 +164,25 @@ public actor ImportStore {
         if let target { parameters.append(target.uuidString) }
         try Task.checkCancellation()
         guard let row = try db.run("""
-            UPDATE rolls SET state='claimed', owner=?, token=?
+            UPDATE rolls SET state='checking', owner=?, token=?
             WHERE rowid=(SELECT rowid FROM rolls
               WHERE \(Self.available) \(target == nil ? "" : "AND id=?")
-              ORDER BY (state='claimed') DESC, rowid LIMIT 1)
+              ORDER BY (state='claimed') DESC, (state='checking'), rowid LIMIT 1)
             RETURNING id, manifest
             """, parameters).first else { return nil }
-        return try Self.checkedRoll(row, token: token, root: root)
+        // Only an intact roll gets restoration priority. A failed check keeps
+        // the original files and can be retried after the next launch, behind
+        // the editor and any waiting imports.
+        let roll = try Self.checkedRoll(row, token: token, root: root)
+        try db.change("""
+            UPDATE rolls SET state='claimed'
+            WHERE id=? AND state='checking' AND owner=? AND token=?
+            """, [roll.id.uuidString, process.uuidString, token.uuidString])
+        return roll
     }
 
     private static func checkedRoll(_ row: [String], token: UUID, root: URL) throws -> ImportedRoll {
-        // A broken manifest remains on disk and is skipped for this launch. Never
-        // silently replace, partially consume or erase a committed batch.
+        // Never silently replace, partially consume or erase a committed batch.
         guard let id = UUID(uuidString: row[0]), id.uuidString == row[0],
               let manifest = try? JSONDecoder().decode(Manifest.self, from: Data(row[1].utf8)),
               manifest.version == 1 else { throw IntakeError.incomplete }

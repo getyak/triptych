@@ -256,6 +256,9 @@ struct QueueMenu: View {
     var compact = false
     @State private var choosing = false
     @Environment(\.dynamicTypeSize) private var type
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
+    private var useSheet: Bool { type.isAccessibilitySize || voiceOver || switchControl }
     private var title: String {
         if room.count == 0 { return "继续已有旅程（\(room.queued.count)）" }
         if compact { return "切换旅程 · \(room.queued.count)" }
@@ -287,10 +290,22 @@ struct QueueMenu: View {
             .buttonStyle(.glass)
             .accessibilityLabel(room.count == 0 ? title : "保留草稿，切换旅程，另有 \(room.queued.count) 组")
             .popover(isPresented: $choosing) {
-                choices
-                    .roomPrivacy()
-                    .presentationCompactAdaptation(type.isAccessibilitySize ? .sheet : .popover)
-                    .preferredColorScheme(.dark)
+                VStack(spacing: 0) {
+                    if useSheet {
+                        Button(role: .cancel) { choosing = false } label: {
+                            Text("取消").font(.body.weight(.medium))
+                                .frame(maxWidth: .infinity, minHeight: 48)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.vertical, 8)
+                        Divider()
+                    }
+                    choices
+                }
+                .roomPrivacy()
+                .presentationCompactAdaptation(useSheet ? .sheet : .popover)
+                .preferredColorScheme(.dark)
             }
         }
     }

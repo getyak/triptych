@@ -1,67 +1,41 @@
 import Foundation
 
-/// Capabilities only. Even a fully supported share still needs pair validation.
+/// Capability preflight only. If any possible Live is present, validate it
+/// even when the original share alone cannot fill three slots.
 enum IntakeRepresentation {
     case live, image, unsupported
 
     static func shareIssue(in items: some Collection<IntakeRepresentation>) -> IntakeError? {
         let count = items.count
-        guard Journey.size.contains(count) else { return .count(count) }
-        var live = 0, images = 0
+        guard (1...Journey.size.upperBound).contains(count) else { return .count(count) }
+        var images = 0
         for item in items {
             switch item {
-            case .live: live += 1
+            case .live: return nil
             case .image: images += 1
             case .unsupported: break
             }
         }
-        if live == count { return nil }
         if images == count { return .sharedStills(count) }
-        return .sharedMissingMotion(affected: count - live, total: count)
+        return .sharedMissingMotion(affected: count, total: count)
     }
 }
 
-/// Ordered inputs for a single picker or share handoff. An omission proposal
-/// never owns media files or leases and has no effect until explicitly applied.
-public struct IntakeSelection<Item> {
-    private var id = UUID()
-    private var entries: [(original: Int, item: Item)]
+/// Only offered after the same attempt has finished. A supplementary picker
+/// appends to the successful inputs, without asking Photos for asset IDs.
+public struct IntakeSupplement<Item> {
+    private let kept: [Item]
+    public var capacity: Int { Journey.size.upperBound - kept.count }
+    public var count: Int { kept.count }
 
-    public init(_ items: [Item]) {
-        entries = items.enumerated().map { ($0.offset + 1, $0.element) }
+    public init?(_ items: [Item], shortage: IntakeShortfall) {
+        guard !shortage.retained.isEmpty, shortage.needed > 0,
+              shortage.retained.allSatisfy(items.indices.contains) else { return nil }
+        kept = shortage.retained.map { items[$0] }
     }
 
-    public var count: Int { entries.count }
-    public var items: [Item] { entries.map(\.item) }
-
-    public struct VideoProblem: Equatable, Sendable {
-        public let position: Int
-        public let originalPosition: Int
-        fileprivate let selectionID: UUID
-        fileprivate let count: Int
-        fileprivate let cause: IntakeError
-
-        public var canSkip: Bool { Journey.size.contains(count - 1) }
-    }
-
-    public func problem(for issue: IntakeError) -> VideoProblem? {
-        let position: Int
-        switch issue {
-        case .shortVideo(let number), .unreadableVideo(let number): position = number
-        default: return nil
-        }
-        guard Journey.size.contains(count), position > 0, position <= count else { return nil }
-        return VideoProblem(position: position, originalPosition: entries[position - 1].original,
-                            selectionID: id, count: count, cause: issue)
-    }
-
-    /// An old tap must not remove the photo that moved into the previous slot,
-    /// even if a fresh picker selection has exactly the same number of images.
-    public func skipping(_ approved: VideoProblem) -> Self? {
-        guard approved.canSkip, problem(for: approved.cause) == approved else { return nil }
-        var remaining = self
-        remaining.id = UUID()
-        remaining.entries.remove(at: approved.position - 1)
-        return remaining
+    public func adding(_ items: [Item]) -> [Item]? {
+        guard (1...capacity).contains(items.count) else { return nil }
+        return kept + items
     }
 }

@@ -3,6 +3,7 @@ import Foundation
 public struct ImportedRoll: Sendable {
     public let id: UUID
     public let pairs: [LivePair]
+    public let initialLayout: PrintLayout
     fileprivate let token: UUID
 }
 
@@ -16,6 +17,7 @@ private struct Manifest: Codable {
     let version: Int
     let frames: [IntakeFrame]
     let sizes: [UInt64]
+    let initialLayout: PrintLayout?
 }
 
 /// SQLite is the only publication boundary. Staging folders never move, so a crash
@@ -105,11 +107,11 @@ public actor ImportStore {
     }
 
     @discardableResult
-    func commit(_ folder: URL, frames: [IntakeFrame]) throws -> UUID {
+    func commit(_ folder: URL, frames: [IntakeFrame], layout: PrintLayout = .triptych) throws -> UUID {
         guard let id = UUID(uuidString: folder.lastPathComponent), id.uuidString == folder.lastPathComponent
         else { throw IntakeError.storage }
         let (_, sizes) = try Self.verify(frames, in: folder)
-        let data = try JSONEncoder().encode(Manifest(version: 1, frames: frames, sizes: sizes))
+        let data = try JSONEncoder().encode(Manifest(version: 1, frames: frames, sizes: sizes, initialLayout: layout))
         let db = try ImportLedger(directory: directory())
         try Task.checkCancellation()
         try db.change("""
@@ -198,7 +200,7 @@ public actor ImportStore {
               manifest.version == 1 else { throw IntakeError.incomplete }
         let (pairs, sizes) = try Self.verify(manifest.frames, in: root.appending(path: id.uuidString))
         guard sizes == manifest.sizes else { throw IntakeError.incomplete }
-        return ImportedRoll(id: id, pairs: pairs, token: token)
+        return ImportedRoll(id: id, pairs: pairs, initialLayout: manifest.initialLayout ?? .triptych, token: token)
     }
 
     /// Keep the open draft until both the target and our current lease are

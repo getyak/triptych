@@ -36,7 +36,8 @@ final class Room {
     private(set) var closing = false
     private(set) var failure: String?
     var offerSettings = false
-    var picker = false
+    var importRequest: ImportRequest?
+    var picker: Bool { importRequest != nil }
     var alert: String?
     #if DEBUG
     private let measurements = ProofMeasurements()
@@ -176,16 +177,16 @@ final class Room {
         else { finish(switchingTo: id) }
     }
 
-    func chooseNext() {
-        guard roll != nil, !picker, !closing, !saving, !pending else { return }
+    func chooseNext(_ scope: QuickScope? = nil, layout: PrintLayout = .triptych) {
+        guard !picker, !closing, !saving, !pending, roll != nil || !busy else { return }
         playing = false
         focused = false
-        picker = true
+        importRequest = ImportRequest(scope: scope, layout: layout)
     }
 
     func picked(_ result: Result<UUID, Error>?) {
         guard picker else { return }
-        picker = false
+        importRequest = nil
         switch result {
         case .success(let id):
             if roll == nil { load(preferred: id) }
@@ -201,8 +202,6 @@ final class Room {
         case PhotoIssue.denied:
             offerSettings = true
             alert = saving ? "作品还在。请在系统设置中允许 Triptych 添加照片。" : "可以从相册手选实况，或在设置中允许读取今天的照片。"
-        case PhotoIssue.insufficient(let n):
-            alert = "今天可见的实况有 \(n) 张。可以从相册再选几张，凑足 3 张。"
         case PhotoIssue.saving: alert = "照片没有存入，作品还在。请检查剩余空间后再试。"
         case let intake as IntakeError: alert = intake.localizedDescription
         default: alert = "暂时读不到完整实况。请先在「照片」下载原片，再从相册选择。"
@@ -217,7 +216,7 @@ final class Room {
         } else { load() }
     }
 
-    private func load(today: Bool = false, preferred: UUID? = nil) {
+    private func load(preferred: UUID? = nil) {
         guard !busy, !saving, !closing, draft == nil else { return }
         let id = UUID()
         revision = id
@@ -235,17 +234,15 @@ final class Room {
                     started = true
                 }
                 try Task.checkCancellation()
-                let target = today ? try await library.today(into: inbox) : preferred
-                try Task.checkCancellation()
                 if roll == nil {
                     let next: ImportedRoll?
-                    if let target { next = try await inbox.claim(id: target) }
+                    if let preferred { next = try await inbox.claim(id: preferred) }
                     else { next = try await inbox.claim() }
                     guard id == revision else {
                         if let next { try? await inbox.release(next, discard: false) }
                         return
                     }
-                    if target != nil, next == nil { throw IntakeError.lostLease }
+                    if preferred != nil, next == nil { throw IntakeError.lostLease }
                     roll = next
                 }
                 guard let roll else {
@@ -263,8 +260,9 @@ final class Room {
                     Task { @MainActor in self?.update(id, .selecting, 10 + Int(fraction * 40)) }
                 }
                 try Task.checkCancellation()
-                let initial = try PrintSession(order: Dictionary(uniqueKeysWithValues:
+                var initial = try PrintSession(order: Dictionary(uniqueKeysWithValues:
                     PrintLayout.allCases.map { ($0, result.indices(for: $0)) }), count: result.shots.count)
+                initial.select(roll.initialLayout)
                 let stored = try await files.restore(roll.id, durations: result.shots.map(\.duration))
                 guard id == revision else { return }
                 draft = stored ?? Draft(session: initial)
@@ -292,8 +290,6 @@ final class Room {
             }
         }
     }
-
-    func today() { load(today: true) }
 
     private func update(_ id: UUID, _ phase: Development.Phase, _ value: Int) {
         guard id == revision, busy, value >= progress else { return }

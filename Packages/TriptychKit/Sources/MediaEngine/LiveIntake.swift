@@ -24,8 +24,9 @@ extension ImportStore {
     @MainActor
     @discardableResult
     public static func enqueue(providers: [NSItemProvider],
-                               progress: @escaping @MainActor (Int) -> Void) async throws -> UUID {
-        try await ImportStore().ingest(count: providers.count, progress: progress) { index in
+                               layout: PrintLayout = .triptych,
+                               progress: @escaping @MainActor @Sendable (Int) -> Void) async throws -> IntakeReport {
+        try await ImportStore().ingest(count: providers.count, layout: layout, progress: progress) { index in
             let provider = providers[index]
             switch representation(of: provider) {
             case .live: break
@@ -51,31 +52,19 @@ extension ImportStore {
         }
     }
 
-    @discardableResult
-    public func enqueue(count: Int, load: @Sendable (Int) async throws -> PHLivePhoto) async throws -> UUID {
-        try await ingest(count: count, progress: { _ in }) { try await load($0) }
+    public func enqueue(count: Int, layout: PrintLayout,
+                        progress: @escaping @MainActor @Sendable (Int) -> Void,
+                        load: @escaping @Sendable (Int) async throws -> PHLivePhoto) async throws -> IntakeReport {
+        try await ingest(count: count, layout: layout, progress: progress) { try await load($0) }
     }
 
-    private func ingest(count: Int, progress: @MainActor (Int) -> Void,
-                        load: @MainActor (Int) async throws -> PHLivePhoto) async throws -> UUID {
-        guard Journey.size.contains(count) else { throw IntakeError.count(count) }
-        let folder = try begin()
-        do {
-            var frames: [IntakeFrame] = []
-            for i in 0..<count {
-                try Task.checkCancellation()
-                let photo = try await load(i)
-                try Task.checkCancellation()
-                let frame = try await stage(photo, index: i, in: folder)
-                try Task.checkCancellation()
-                frames.append(frame)
-                await progress(frames.count)
-            }
-            return try commit(folder, frames: frames)
-        } catch {
-            try? abandon(folder)
-            if Task.isCancelled { throw CancellationError() }
-            throw error as? IntakeError ?? .unavailable
+    private func ingest(count: Int, layout: PrintLayout,
+                        progress: @MainActor @Sendable (Int) -> Void,
+                        load: @MainActor @Sendable (Int) async throws -> PHLivePhoto) async throws -> IntakeReport {
+        try await collect(count: count, layout: layout, progress: progress) { store, source, slot, folder in
+            let photo = try await load(source)
+            try Task.checkCancellation()
+            return try await store.stage(photo, index: slot, in: folder)
         }
     }
 
@@ -117,9 +106,9 @@ extension ImportStore {
             throw IntakeError.unreadableVideo(position: position)
         }
         try Task.checkCancellation()
-        let metadata = try await asset.load(.metadata)
+        guard let metadata = try? await asset.load(.metadata) else { throw IntakeError.incomplete }
         let markers = AVMetadataItem.metadataItems(from: metadata, filteredByIdentifier: .quickTimeMetadataContentIdentifier)
-        guard markers.count == 1, try await markers[0].load(.stringValue) == identifier
+        guard markers.count == 1, (try? await markers[0].load(.stringValue)) == identifier
         else { throw IntakeError.incomplete }
         return IntakeFrame(identifier: identifier, stillType: type)
     }

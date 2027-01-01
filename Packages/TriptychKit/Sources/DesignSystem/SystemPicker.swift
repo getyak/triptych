@@ -8,7 +8,10 @@ import SwiftUI
 public struct SystemPicker: UIViewControllerRepresentable {
     private let selected: @MainActor ([NSItemProvider]) -> Void
 
-    public init(selected: @escaping @MainActor ([NSItemProvider]) -> Void) {
+    private let limit: Int
+
+    public init(limit: Int = Journey.size.upperBound, selected: @escaping @MainActor ([NSItemProvider]) -> Void) {
+        self.limit = min(Journey.size.upperBound, max(1, limit))
         self.selected = selected
     }
 
@@ -16,7 +19,7 @@ public struct SystemPicker: UIViewControllerRepresentable {
         var configuration = PHPickerConfiguration()
         configuration.filter = .livePhotos
         configuration.selection = .ordered
-        configuration.selectionLimit = Journey.size.upperBound
+        configuration.selectionLimit = limit
         configuration.preferredAssetRepresentationMode = .current
         let picker = PHPickerViewController(configuration: configuration)
         picker.delegate = context.coordinator

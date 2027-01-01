@@ -7,6 +7,36 @@ import Testing
 @testable import FilmRenderer
 
 struct FilmTests {
+    @Test func softLightHasRealBlacksAndNightKeepsWarmHighlights() throws {
+        let lab = FilmLab()
+        let pair = try LivePair(still: URL(fileURLWithPath: "/test.jpg"),
+                                movie: URL(fileURLWithPath: "/test.mov"), identifier: "test")
+        let shot = Exposure(pair: pair, peak: 1.5, protectedArea: nil)
+        func sample(_ color: CIColor, _ mood: Mood, process: FilmProcess = .refined) throws -> [Int] {
+            let source = CIImage(color: color).cropped(to: PrintGeometry.canvas)
+            let output = try lab.image([source], frames: [PrintGeometry.canvas], exposures: [shot],
+                                       mood: mood, process: process, phase: 0, halo: false)
+            var pixel = [UInt8](repeating: 0, count: 4)
+            lab.context.render(output, toBitmap: &pixel, rowBytes: 4, bounds: CGRect(x: 12, y: 50, width: 1, height: 1),
+                               format: .RGBA8, colorSpace: FilmLab.paper)
+            return pixel.map(Int.init)
+        }
+        let warm = CIColor(red: 1, green: 0.65, blue: 0.25)
+        let oldBlack = try sample(.black, .clear, process: .original)
+        let oldSunset = try sample(warm, .night, process: .original)
+        #expect((10...13).contains(oldBlack[0]))
+        #expect((203...213).contains(oldSunset[0]))
+        let black = try sample(.black, .clear)
+        #expect(black[0] < 7)
+        let sunset = try sample(warm, .night)
+        #expect(sunset[0] >= 222)
+        #expect(sunset[0] - sunset[1] > 65)
+        let mid = try sample(CIColor(red: 0.5, green: 0.5, blue: 0.5), .night)
+        #expect(mid[2] > mid[0] + 6)
+        #expect(mid[1] > mid[0] && mid[1] < mid[2])
+        #expect(black[3] == 255 && sunset[3] == 255)
+    }
+
     @Test func metalAndSoftwareGrainAreIdentical() throws {
         guard let gpu = MTLCreateSystemDefaultDevice() else { return }
         let actual = try #require(Emulsion.metal(gpu))

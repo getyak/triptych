@@ -52,7 +52,7 @@ public actor DarkroomRenderer {
         }
         try checkResources()
         lastProof = cache
-        let print = try lab.image(images, frames: frames, exposures: exposures, mood: mood,
+        let print = try lab.image(images, frames: frames, exposures: exposures, mood: mood, process: plan.process,
                                   phase: 0, halo: true, scale: 0.5)
         return try snapshot(print)
     }
@@ -133,7 +133,7 @@ public actor DarkroomRenderer {
             }
             try checkResources()
             let frameImage = try autoreleasepool {
-                let image = try lab.image(images, frames: frames, exposures: exposures, mood: mood,
+                let image = try lab.image(images, frames: frames, exposures: exposures, mood: mood, process: plan.process,
                                           phase: frame - window.cover, halo: true)
                 if frame == window.cover {
                     try LiveMetadata.writeStill(snapshot(image), to: pair)

@@ -563,7 +563,7 @@ final class Room {
 ) async throws -> (PrintComposition, PrintRecipe) {
     try Task.checkCancellation()
     guard pairs.count == framing.shots.count,
-          let original = PrintRecipe(edit, in: framing) else { throw FilmError.invalidPlan }
+          let original = PrintRecipe(edit, in: framing, process: draft.filmProcess) else { throw FilmError.invalidPlan }
     let exposures = edit.indices.map { index in
         let shot = framing.shots[index]
         return Exposure(pair: pairs[index], peak: edit.peaks[index] ?? shot.peak,
@@ -572,8 +572,11 @@ final class Room {
     }
     let keepOriginal = draft.keepsOriginalFraming(original)
     let sizes = keepOriginal ? [] : edit.indices.compactMap { framing.shots[$0].uprightSize }
-    let plan = PrintComposition(layout: edit.layout, exposures: exposures, sizes: sizes)
+    let plan = PrintComposition(layout: edit.layout, exposures: exposures, sizes: sizes,
+                                process: draft.filmProcess)
     guard let panels = plan.adjustedPanels else { return (plan, original) }
-    guard let recipe = PrintRecipe(edit, in: framing, adjustedPanels: panels) else { throw FilmError.invalidPlan }
+    guard let recipe = PrintRecipe(edit, in: framing, adjustedPanels: panels, process: draft.filmProcess) else {
+        throw FilmError.invalidPlan
+    }
     return (plan, recipe)
 }

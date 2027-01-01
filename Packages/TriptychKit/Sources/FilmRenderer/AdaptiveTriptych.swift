@@ -5,10 +5,13 @@ import MediaEngine
 public struct PrintComposition: Sendable {
     let layout: PrintLayout
     let exposures: [Exposure]
+    let process: FilmProcess
     public let frames: [CGRect]
     public let adjustedPanels: [CGRect]?
 
-    public init(layout: PrintLayout, exposures: [Exposure], sizes: [CGSize] = []) {
+    public init(layout: PrintLayout, exposures: [Exposure], sizes: [CGSize] = [],
+                process: FilmProcess = .refined) {
+        self.process = process
         self.layout = layout
         self.exposures = exposures
         let tall = Set(exposures.indices.filter { exposures[$0].prefersPortrait })

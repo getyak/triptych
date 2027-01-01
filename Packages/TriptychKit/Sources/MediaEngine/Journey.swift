@@ -48,6 +48,12 @@ public enum Mood: String, CaseIterable, Codable, Sendable {
     case automatic, clear, analog, night, monochrome
 }
 
+/// The process is fixed when a roll is first developed, including across app upgrades.
+public enum FilmProcess: Int, Codable, Sendable {
+    case original = 1
+    case refined = 2
+}
+
 public enum Motion: String, CaseIterable, Codable, Sendable {
     case aligned, cascade, cinemagraph
 }

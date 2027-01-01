@@ -15,6 +15,7 @@ public struct IntakeProgress: View {
     @State private var checked = 0
     @State private var failure: IntakeError?
     @State private var committed: IntakeReport?
+    @State private var needsConfirmation = false
     @State private var finished = false
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
 
@@ -65,14 +66,18 @@ public struct IntakeProgress: View {
                             Text("已跳过 \(committed.skipped) 张不完整、过短或重复的照片。")
                         }
                         if fromShare { Text("打开 Triptych 开始显影").foregroundStyle(.secondary) }
-                        if fromShare || voiceOver {
+                        if fromShare || needsConfirmation {
                             primary("完成") { finish(.success(committed.id)) }
                         }
                     } else {
                         if let supplement {
                             let needed = Journey.size.lowerBound - supplement.count
                             Text("已选好 \(supplement.count) 张，还差 \(needed) 张实况").font(.headline)
-                            Text("这几张会保留在本次选择里。补选后一起检查，重复的只算一张。")
+                            if selection.count > supplement.count {
+                                Text("跳过了 \(selection.count - supplement.count) 张。请补选不同的完整实况，每张动态画面至少 1.8 秒。")
+                                    .font(.callout).foregroundStyle(.secondary)
+                            }
+                            Text("已选的会保留，补选后一起检查。")
                                 .font(.callout).foregroundStyle(.secondary)
                             primary("再选 \(needed) 张实况") { pickerLimit = supplement.capacity }
                             Button("重新选择全部") { pickerLimit = Journey.size.upperBound }
@@ -84,7 +89,7 @@ public struct IntakeProgress: View {
                                 Text("请选 3–30 张不同的实况照片，每张动态画面至少 1.8 秒。")
                                     .font(.callout).foregroundStyle(.secondary)
                                 primary("重新选择实况") { pickerLimit = Journey.size.upperBound }
-                                if failure == .unavailable {
+                                if failure == .unavailable || failure == .noUsableLive {
                                     Button("重试") { start(selection) }
                                 }
                             }
@@ -130,9 +135,10 @@ public struct IntakeProgress: View {
             defer { work = nil }
             do {
                 let report = try await ImportStore.enqueue(providers: batch, layout: layout) { checked = $0 }
+                needsConfirmation = voiceOver && (fromShare || report.skipped > 0)
                 committed = report
+                if needsConfirmation { return }
                 if fromShare || report.skipped > 0 {
-                    if voiceOver { return }
                     try? await Task.sleep(for: .seconds(fromShare ? 1.8 : 1.2))
                 }
                 finish(.success(report.id))
@@ -140,7 +146,7 @@ public struct IntakeProgress: View {
                 finish(nil)
             } catch let shortage as IntakeShortfall {
                 supplement = IntakeSupplement(batch, shortage: shortage)
-                if supplement == nil { failure = .unavailable }
+                if supplement == nil { failure = .noUsableLive }
             } catch {
                 failure = error as? IntakeError ?? .storage
             }

@@ -59,6 +59,23 @@ struct QuickImportTests {
         #expect(try await store.pending().isEmpty)
     }
 
+    @Test func allShortClipsLeaveNothingToSupplementOrPublish() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ImportStore(root: root)
+        do {
+            _ = try await store.collect(count: 3) { _, i, _, _ in
+                throw IntakeError.shortVideo(position: i + 1)
+            }
+            Issue.record("Short clips must not publish a roll")
+        } catch let shortage as IntakeShortfall {
+            #expect(shortage.retained.isEmpty)
+            #expect(shortage.needed == 3)
+            #expect(IntakeSupplement([0, 1, 2], shortage: shortage) == nil)
+        }
+        #expect(try await store.pending().isEmpty)
+    }
+
     @Test func neverSkipStorageErrorsOrCancellationEvenWithThreePairs() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

@@ -62,6 +62,7 @@ private struct QuickImportView: View {
     @State private var total = 0
     @State private var current: QuickScope?
     @State private var committed: IntakeReport?
+    @State private var needsConfirmation = false
 
     var body: some View {
         GeometryReader { space in
@@ -72,7 +73,13 @@ private struct QuickImportView: View {
                     Text((current ?? scope).title).font(.title2.weight(.medium))
                     if let committed {
                         Text("已选 \(committed.count) 张实况，跳过 \(committed.skipped) 张")
-                        if voiceOver { Button("继续显影") { completion(.success(committed.id)) } }
+                        if needsConfirmation {
+                            Button("继续显影") {
+                                guard needsConfirmation else { return }
+                                needsConfirmation = false
+                                completion(.success(committed.id))
+                            }
+                        }
                     } else if let message {
                         Text(message).foregroundStyle(.secondary)
                         if !denied, current == .today {
@@ -124,8 +131,10 @@ private struct QuickImportView: View {
                     total = $1
                 }
                 if report.skipped > 0 {
+                    // VoiceOver can change while this sheet is visible.
+                    needsConfirmation = voiceOver
                     committed = report
-                    if voiceOver { return }
+                    if needsConfirmation { return }
                     try? await Task.sleep(for: .seconds(1.2))
                 }
                 completion(.success(report.id))
@@ -137,7 +146,7 @@ private struct QuickImportView: View {
             } catch PhotoIssue.insufficient(let count) {
                 message = "能看到 \(count) 张实况。换个范围，或手选 3–30 张。"
             } catch let shortage as IntakeShortfall {
-                message = "只有 \(shortage.retained.count) 张完整实况。请先在「照片」下载原片，或手选 3–30 张。"
+                message = "有 \(shortage.retained.count) 张可用实况。请手选 3–30 张不同的完整实况，每张动态画面至少 1.8 秒。"
             } catch {
                 message = (error as? IntakeError ?? .unavailable).localizedDescription
             }

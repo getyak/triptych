@@ -246,8 +246,9 @@ private struct PrivateSurface: ViewModifier {
 }
 
 private extension Room.PreviousRoll {
-    var state: String { wasSaved ? "已保存" : "草稿" }
-    var title: String { "上一组 · \(count) 张 · \(state)" }
+    var state: String? { wasSaved.map { $0 ? "已保存" : "草稿" } }
+    var title: String { "上一组 · \(count) 张" + (state.map { " · \($0)" } ?? "") }
+    var spokenValue: String { "\(count) 张实况" + (state.map { "，\($0)" } ?? "") }
 }
 
 struct QueueMenu: View {
@@ -272,7 +273,7 @@ struct QueueMenu: View {
             }
             .buttonStyle(.glass)
             .accessibilityLabel("回到上一组")
-            .accessibilityValue("\(previous.count) 张实况，\(previous.state)")
+            .accessibilityValue(previous.spokenValue)
             .accessibilityHint("保留当前草稿，回到刚才的旅程")
         } else {
             Menu {

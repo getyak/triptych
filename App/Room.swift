@@ -23,7 +23,7 @@ final class Room {
     private var work: Task<Void, Never>?
     private var folder: URL?
     private var pair: LivePair?
-    private var printedRecipe: PrintRecipe?
+    private var previewRecipe: PrintRecipe?
     private(set) var direction: Direction?
     private(set) var draft: Draft?
     private(set) var preview: CGImage?
@@ -57,7 +57,7 @@ final class Room {
     struct PreviousRoll {
         let id: UUID
         let count: Int
-        let wasSaved: Bool
+        let wasSaved: Bool?
     }
     private(set) var previousRoll: PreviousRoll?
     private var query = UUID()
@@ -68,10 +68,11 @@ final class Room {
     /// saved state. Undo and reopening can restore that state without a write.
     private(set) var saveNotice: UUID?
     private(set) var frameNotice: String?
-    var saved: Bool {
-        guard let recipe = printedRecipe else { return false }
-        return draft?.isSaved(recipe) == true
+    private var previewSaved: Bool? {
+        guard let recipe = previewRecipe else { return nil }
+        return draft?.isSaved(recipe)
     }
+    var saved: Bool { live != nil && previewSaved == true }
     var soundSlot: Int? {
         guard let edit, let direction else { return nil }
         let lead = edit.layout == .triptych ? 1 : 0
@@ -372,7 +373,7 @@ final class Room {
         pair = nil
         saveNotice = nil
         frameNotice = nil
-        printedRecipe = nil
+        previewRecipe = nil
         #if DEBUG
         if !first { measurements.start(.edit) }
         #endif
@@ -401,6 +402,9 @@ final class Room {
                 guard revision == id else { return }
                 displayedPanels = plan.frames
                 displayedEdit = edit
+                // A quick switch may precede Live Photo validation. Only the
+                // queue label can use this match until the pair is ready.
+                previewRecipe = recipe
                 preview = image
                 if foreground, let onPreview { dial.fire(onPreview) }
                 #if DEBUG
@@ -419,7 +423,6 @@ final class Room {
                 try Task.checkCancellation()
                 guard id == revision else { throw CancellationError() }
                 folder = directory
-                printedRecipe = recipe
                 pair = result
                 live = photo
                 if foreground, let slot, edit.indices.indices.contains(slot) {
@@ -460,7 +463,7 @@ final class Room {
 
     func save() {
         guard !saving, !saved, !pending, !busy, !closing, live != nil,
-              let pair, let roll, let recipe = printedRecipe,
+              let pair, let roll, let recipe = previewRecipe,
               var copy = draft else { return }
         playing = false
         frameNotice = nil
@@ -500,7 +503,7 @@ final class Room {
     func finish(switchingTo next: UUID? = nil) {
         guard !saving, !closing, let roll else { return }
         closing = true
-        let leaving = PreviousRoll(id: roll.id, count: roll.pairs.count, wasSaved: saved)
+        let leaving = PreviousRoll(id: roll.id, count: roll.pairs.count, wasSaved: previewSaved)
         dial.cancelPending()
         saveNotice = nil
         frameNotice = nil
@@ -533,7 +536,7 @@ final class Room {
                 displayedPanels = []
                 displayedEdit = nil
                 pair = nil
-                printedRecipe = nil
+                previewRecipe = nil
                 await files.retire(folder)
                 folder = nil
                 direction = nil

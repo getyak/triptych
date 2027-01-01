@@ -58,6 +58,9 @@ final class Room {
     private var grace: UIBackgroundTaskIdentifier = .invalid
     var count: Int { roll?.pairs.count ?? 0 }
     var edit: PrintEdit? { draft?.session.current }
+    /// A completed Photos transaction is an event, independent of the draft's
+    /// saved state. Undo and reopening can restore that state without a write.
+    private(set) var saveNotice: UUID?
     var saved: Bool {
         guard let recipe = printedRecipe else { return false }
         return draft?.isSaved(recipe) == true
@@ -82,6 +85,7 @@ final class Room {
 
     func background() {
         foreground = false
+        saveNotice = nil
         playing = false
         dial.stop()
         #if DEBUG
@@ -317,6 +321,7 @@ final class Room {
         playing = false
         live = nil
         pair = nil
+        saveNotice = nil
         printedRecipe = nil
         #if DEBUG
         if !first { measurements.start(.edit) }
@@ -408,6 +413,7 @@ final class Room {
                 try await files.record(copy, id: roll.id)
                 try await library.save(pair)
                 copy.resolveSave(alreadySaved: true)
+                if foreground { saveNotice = UUID() }
                 dial.fire(.saved)
             } catch {
                 copy.resolveSave(alreadySaved: false)
@@ -435,6 +441,7 @@ final class Room {
     func finish(switchingTo next: UUID? = nil) {
         guard !saving, !closing, let roll else { return }
         closing = true
+        saveNotice = nil
         #if DEBUG
         measurements.finish(complete: false)
         #endif

@@ -261,7 +261,7 @@ struct FrameSheet: View {
                         Button("取消") { dismiss() }.frame(minWidth: 44, minHeight: 44)
                         Spacer(minLength: 4)
                         if adjustable || start.manual != nil {
-                            Button("还原建议") { selection = Choice(manual: nil) }
+                            Button(choice.manual == nil ? "已用建议帧" : "还原建议") { selection = Choice(manual: nil) }
                                 .frame(minHeight: 44)
                                 .disabled(choice.manual == nil)
                             Spacer(minLength: 4)

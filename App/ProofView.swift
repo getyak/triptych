@@ -422,7 +422,7 @@ struct ProofView: View {
                 if type.isAccessibilitySize {
                     editingTools
                     ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 8) {
+                        HStack(spacing: 14) {
                             rail.frame(minWidth: 220)
                             save
                         }
@@ -735,7 +735,11 @@ private struct MoodRail: View {
     let select: (Mood, PrintSession?) -> Void
     @State private var origin: PrintSession?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var type
     private var index: Int { Mood.allCases.firstIndex(of: mood) ?? 0 }
+    // At the 220 pt minimum, five 44 pt zones meet at the midpoints.
+    // Use the same inset to draw and hit-test the two end stops.
+    private var inset: CGFloat { type.isAccessibilitySize ? 22 : 12 }
 
     var body: some View {
         VStack(spacing: 2) {
@@ -757,17 +761,17 @@ private struct MoodRail: View {
                         .position(x: box.size.width * CGFloat(index) / 4, y: 9)
                         .animation(reduceMotion ? nil : .snappy(duration: 0.16), value: index)
                 }
-            }.frame(height: 18).padding(.horizontal, 12)
+            }.frame(height: 18).padding(.horizontal, inset)
         }
         .frame(minWidth: 92, minHeight: 50).contentShape(Capsule()).filmGlass()
         .overlay {
             GeometryReader { box in
-                Color.clear.contentShape(Capsule()).gesture(
+                Color.clear.contentShape(Rectangle()).gesture(
                     DragGesture(minimumDistance: 0)
                         .updating(sliding) { _, active, _ in active = true }
                         .onChanged { value in
                             if origin == nil { origin = snapshot() }
-                            let ratio = (value.location.x - 12) / max(1, box.size.width - 24)
+                            let ratio = (value.location.x - inset) / max(1, box.size.width - 2 * inset)
                             let next = Int((4 * min(1, max(0, ratio))).rounded())
                             if let origin, snapshot()?.current.mood != Mood.allCases[next] {
                                 select(Mood.allCases[next], origin)

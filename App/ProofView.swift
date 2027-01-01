@@ -535,8 +535,12 @@ struct ProofView: View {
     }
 
     private var rail: some View {
-        MoodRail(mood: edit.mood) { value in room.change { $0.setMood(value) } }
-            .disabled(!interactive)
+        MoodRail(mood: edit.mood, snapshot: { room.draft?.session }) { value, origin in
+            room.change { session in
+                if let origin { session.setMood(value, startingAt: origin) }
+                else { session.setMood(value) }
+            }
+        }.disabled(!interactive)
     }
 
     private var save: some View {
@@ -636,7 +640,10 @@ private struct LayoutMark: Shape {
 
 private struct MoodRail: View {
     let mood: Mood
-    let select: (Mood) -> Void
+    let snapshot: () -> PrintSession?
+    let select: (Mood, PrintSession?) -> Void
+    @State private var origin: PrintSession?
+    @GestureState private var sliding = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var index: Int { Mood.allCases.firstIndex(of: mood) ?? 0 }
 
@@ -665,18 +672,27 @@ private struct MoodRail: View {
         .frame(minWidth: 92, minHeight: 50).contentShape(Capsule()).filmGlass()
         .overlay {
             GeometryReader { box in
-                Color.clear.contentShape(Capsule()).gesture(DragGesture(minimumDistance: 0).onChanged { value in
-                    let ratio = (value.location.x - 12) / max(1, box.size.width - 24)
-                    let next = Int((4 * min(1, max(0, ratio))).rounded())
-                    if next != index { select(Mood.allCases[next]) }
-                })
+                Color.clear.contentShape(Capsule()).gesture(
+                    DragGesture(minimumDistance: 0)
+                        .updating($sliding) { _, active, _ in active = true }
+                        .onChanged { value in
+                            if origin == nil { origin = snapshot() }
+                            let ratio = (value.location.x - 12) / max(1, box.size.width - 24)
+                            let next = Int((4 * min(1, max(0, ratio))).rounded())
+                            if let origin, snapshot()?.current.mood != Mood.allCases[next] {
+                                select(Mood.allCases[next], origin)
+                            }
+                        }
+                        .onEnded { _ in origin = nil }
+                )
             }
         }
+        .onChange(of: sliding) { _, active in if !active { origin = nil } }
         .accessibilityElement(children: .ignore).accessibilityLabel("氛围")
         .accessibilityValue("\(mood.title)，第 \(index + 1) 档，共五档")
         .accessibilityAdjustableAction { direction in
             let step = direction == .increment ? 1 : -1
-            select(Mood.allCases[min(4, max(0, index + step))])
+            select(Mood.allCases[min(4, max(0, index + step))], nil)
         }
     }
 }

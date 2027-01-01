@@ -258,11 +258,17 @@ final class Room {
         guard var updated = draft else { return }
         body(&updated.session)
         draft = updated
-        guard edit != previous else { return }
-        if edit?.layout != previous.layout { dial.fire(.latch) }
-        else if edit?.mood != previous.mood { dial.fire(.detent) }
-        else { dial.fire(.shutter) }
-        develop()
+        let next = updated.session.current
+        guard next != previous else { return }
+        dial.cancelPending()
+        if next.layout != previous.layout { dial.fire(.latch) }
+        else if next.mood != previous.mood { dial.settle(automatic: next.mood == .automatic) }
+        else if next.muted != previous.muted { dial.fire(.detent) }
+        // A replacement or a new key frame gets feedback only once its preview is visible.
+        let sameLayout = next.layout == previous.layout
+        let replacement = sameLayout && next.indices != previous.indices
+        let reframed = sameLayout && next.peaks != previous.peaks
+        develop(onPreview: replacement ? .shutter : reframed ? .latch : nil)
     }
 
     func replace(_ slot: Int) {
@@ -308,7 +314,7 @@ final class Room {
         change { $0.setPeak(seconds, slot: slot, duration: duration) }
     }
 
-    private func develop(first: Bool = false) {
+    private func develop(first: Bool = false, onPreview: Dial.Pulse? = nil) {
         guard let direction, let draft, let roll else { return }
         let edit = draft.session.current
         let audio = hasSound ? soundSlot : nil
@@ -351,6 +357,7 @@ final class Room {
                 displayedPanels = plan.frames
                 displayedEdit = edit
                 preview = image
+                if foreground, let onPreview { dial.fire(onPreview) }
                 #if DEBUG
                 measurements.preview()
                 #endif
@@ -441,6 +448,7 @@ final class Room {
     func finish(switchingTo next: UUID? = nil) {
         guard !saving, !closing, let roll else { return }
         closing = true
+        dial.cancelPending()
         saveNotice = nil
         #if DEBUG
         measurements.finish(complete: false)

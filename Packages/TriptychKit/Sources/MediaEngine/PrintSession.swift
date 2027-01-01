@@ -18,7 +18,7 @@ public struct PrintEdit: Codable, Sendable, Equatable {
     }
 }
 
-public struct PrintSession: Codable, Sendable {
+public struct PrintSession: Codable, Sendable, Equatable {
     public private(set) var current: PrintEdit
     private var others: [PrintLayout: PrintEdit]
     private var history: [PrintLayout: [PrintEdit]] = [:]
@@ -88,6 +88,16 @@ public struct PrintSession: Codable, Sendable {
     }
 
     public mutating func setMood(_ mood: Mood) { change { $0.mood = mood } }
+    /// Every preview in the same gesture branches from the touch-down copy.
+    /// Do not rewind if a different edit or a layout change intervened.
+    public mutating func setMood(_ mood: Mood, startingAt origin: Self) {
+        var expected = origin
+        expected.setMood(current.mood)
+        guard expected == self, current.mood != mood else { return }
+        self = origin
+        setMood(mood)
+    }
+
     public mutating func toggleMute() { change { $0.muted.toggle() } }
 
     /// A manual choice stays explicit even if its time equals the suggestion.

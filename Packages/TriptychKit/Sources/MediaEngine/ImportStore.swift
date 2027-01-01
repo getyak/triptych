@@ -128,7 +128,7 @@ public actor ImportStore {
 
     /// Only the containing app consumes rolls. iOS runs one such process even
     /// with several scenes. A new launch may reclaim a previous process's lease.
-    private static let available = "(state='queued' OR (state IN ('claimed','checking') AND owner<>?))"
+    private static let available = "(state='queued' OR (state IN ('claimed','incomplete') AND owner<>?))"
 
     /// A snapshot, ordered by insertion. Claiming rechecks eligibility atomically.
     @available(iOSApplicationExtension, unavailable)
@@ -160,25 +160,35 @@ public actor ImportStore {
         let db = try ImportLedger(directory: root)
         try clean(root, db)
         let token = UUID()
-        var parameters = [process.uuidString, token.uuidString, process.uuidString]
+        var parameters = [process.uuidString]
         if let target { parameters.append(target.uuidString) }
         try Task.checkCancellation()
         guard let row = try db.run("""
-            UPDATE rolls SET state='checking', owner=?, token=?
-            WHERE rowid=(SELECT rowid FROM rolls
-              WHERE \(Self.available) \(target == nil ? "" : "AND id=?")
-              ORDER BY (state='claimed') DESC, (state='checking'), rowid LIMIT 1)
-            RETURNING id, manifest
+            SELECT id, COALESCE(manifest,'') FROM rolls
+            WHERE \(Self.available) \(target == nil ? "" : "AND id=?")
+            ORDER BY (state='claimed') DESC, (state='incomplete'), rowid LIMIT 1
             """, parameters).first else { return nil }
-        // Only an intact roll gets restoration priority. A failed check keeps
-        // the original files and can be retried after the next launch, behind
-        // the editor and any waiting imports.
-        let roll = try Self.checkedRoll(row, token: token, root: root)
-        try db.change("""
-            UPDATE rolls SET state='claimed'
-            WHERE id=? AND state='checking' AND owner=? AND token=?
-            """, [roll.id.uuidString, process.uuidString, token.uuidString])
-        return roll
+
+        // Check the snapshot before writing. A force quit or storage error must
+        // leave the previous restoration order intact. A verified missing file
+        // stays on disk and can be retried next launch, behind intact drafts.
+        let result = Result { try Self.checkedRoll(row, token: token, root: root) }
+        let state: String
+        switch result {
+        case .success: state = "claimed"
+        case .failure(let error as IntakeError) where error == .incomplete: state = "incomplete"
+        case .failure(let error): throw error
+        }
+        try Task.checkCancellation()
+        // Another scene may have acquired or discarded it during validation.
+        // Only a successful conditional update grants access to the files.
+        let changed = try db.run("""
+            UPDATE rolls SET state=?, owner=?, token=?
+            WHERE id=? AND COALESCE(manifest,'')=? AND \(Self.available)
+            RETURNING id
+            """, [state, process.uuidString, token.uuidString, row[0], row[1], process.uuidString])
+        guard !changed.isEmpty else { return nil }
+        return try result.get()
     }
 
     private static func checkedRoll(_ row: [String], token: UUID, root: URL) throws -> ImportedRoll {

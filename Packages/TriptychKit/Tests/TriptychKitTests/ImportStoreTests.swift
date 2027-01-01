@@ -297,3 +297,24 @@ private let intake = (0..<3).map { IntakeFrame(identifier: "mock-\($0)", stillTy
         #expect(try await last.pending() == [healthy, target])
     }
 }
+
+@Test func interruptedClaimKeepsTheLastHealthySelectionFirst() async throws {
+    try await withInbox { root in
+        let first = ImportStore(root: root, process: UUID())
+        let waiting = try await first.commit(populate(first), frames: intake)
+        let current = try await first.commit(populate(first), frames: intake)
+        _ = try #require(try await first.claim(id: current))
+        let db = try ImportLedger(directory: root)
+        try db.run("""
+            CREATE TRIGGER interrupt_claim BEFORE UPDATE OF state ON rolls
+            WHEN NEW.state='claimed'
+            BEGIN SELECT RAISE(ABORT, 'interrupted'); END
+            """)
+        let interrupted = ImportStore(root: root, process: UUID())
+        await #expect(throws: IntakeError.storage) { try await interrupted.claim() }
+        try db.run("DROP TRIGGER interrupt_claim")
+        let recovered = ImportStore(root: root, process: UUID())
+        #expect(try await recovered.claim()?.id == current)
+        #expect(try await recovered.pending() == [waiting])
+    }
+}

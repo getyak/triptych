@@ -42,6 +42,7 @@ struct ProofView: View {
     @Environment(\.legibilityWeight) private var legibility
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.scenePhase) private var phase
+    @ScaledMetric(relativeTo: .body) private var toolbarSymbolSize: CGFloat = 17
     @State private var receipt = false
     @State private var sharing = false
     @State private var visibleSave: UUID?
@@ -51,6 +52,7 @@ struct ProofView: View {
     @State private var touch = 1
     @State private var needsHint = true
     @State private var choosingLayout = false
+    @State private var fullWidthPrint = false
     @State private var drag: CGFloat = 0
     @State private var entered = false
     @State private var pressing = false
@@ -75,13 +77,7 @@ struct ProofView: View {
     var body: some View {
         Group {
             if type.isAccessibilitySize {
-                ScrollView {
-                    VStack(spacing: 12) {
-                        toolbar(compact: false)
-                        artwork.aspectRatio(9 / 16, contentMode: .fit)
-                        footer(singleRow: false)
-                    }
-                }.clipped()
+                largeTypeEditor
             } else {
                 GeometryReader { viewport in
                     let wide = viewport.size.width >= 390 && viewport.size.height > viewport.size.width
@@ -155,6 +151,27 @@ struct ProofView: View {
         }
     }
 
+    // Keep the same PHLivePhotoView, gestures and focus order when changing size.
+    // Spare height belongs to the whole print. On short screens the controls
+    // can scroll without losing the way back to the full composition.
+    private var largeTypeEditor: some View {
+        VStack(spacing: 8) {
+            toolbar(compact: false)
+            GeometryReader { viewport in
+                let paperHeight = viewport.size.width * 16 / 9
+                ScrollView {
+                    VStack(spacing: 8) {
+                        artwork.frame(minHeight: fullWidthPrint ? paperHeight : min(304, paperHeight))
+                        footer(singleRow: false).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(minHeight: viewport.size.height)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .clipped()
+            }
+        }
+    }
+
     private func editor(singleRow: Bool) -> some View {
         ZStack {
             if let image = room.preview {
@@ -186,9 +203,10 @@ struct ProofView: View {
     }
 
     private func toolbar(compact: Bool) -> some View {
-        GlassEffectContainer(spacing: 5) {
+        let spacing: CGFloat = type.isAccessibilitySize ? 4 : 0
+        return GlassEffectContainer(spacing: 5) {
             HStack(spacing: 8) {
-                HStack(spacing: 0) {
+                HStack(spacing: spacing) {
                     Button { ending = true } label: { Image(systemName: "xmark").target() }
                         .accessibilityLabel("结束这组")
                         .disabled(room.saving || room.closing)
@@ -217,11 +235,19 @@ struct ProofView: View {
                         }.padding(.horizontal, 7).frame(width: compact ? 66 : nil).frame(minHeight: 44)
                     }
                 }
+                .padding(.horizontal, spacing)
                 .filmGlass()
                 if compact { layoutPicker }
                 else { Spacer(minLength: 0) }
-                HStack(spacing: 0) {
-                    if !voiceOver && !switchControl && !type.isAccessibilitySize {
+                HStack(spacing: spacing) {
+                    if type.isAccessibilitySize {
+                        Button { fullWidthPrint.toggle() } label: {
+                            Image(systemName: fullWidthPrint ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                                .target()
+                        }
+                        .accessibilityLabel(fullWidthPrint ? "查看完整构图" : "放大到屏幕宽度")
+                        .accessibilityHint(fullWidthPrint ? "同时查看成片和编辑工具" : "上下滚动查看细节和编辑工具")
+                    } else if !voiceOver && !switchControl {
                         Button { room.focused = true } label: {
                             Text("看图").font(.subheadline.weight(.medium)).fixedSize().padding(.horizontal, 9).target()
                         }
@@ -237,10 +263,14 @@ struct ProofView: View {
                         Image(systemName: "receipt").target()
                     }.accessibilityLabel("救片小票")
                 }
+                .padding(.horizontal, spacing)
                 .filmGlass()
             }
         }
-        .font(.body.weight(.medium)).buttonStyle(.plain).padding(.horizontal, compact ? 12 : 16).padding(.top, 4)
+        // Keep symbols distinct inside 44 pt targets. Text, including LIVE,
+        // continues to follow Dynamic Type at every accessibility size.
+        .font(type.isAccessibilitySize ? .system(size: min(32, toolbarSymbolSize), weight: .medium) : .body.weight(.medium))
+        .buttonStyle(.plain).padding(.horizontal, compact ? 12 : 16).padding(.top, 4)
     }
 
     private var panels: [CGRect] { room.displayedPanels }
@@ -371,19 +401,26 @@ struct ProofView: View {
                     save
                 }
             } else {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 6) {
-                        editingTools
-                        save
-                    }
-                    VStack(spacing: 8) {
-                        editingTools
-                        save
-                    }
-                }
                 if type.isAccessibilitySize {
-                    rail
+                    editingTools
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            rail.frame(minWidth: 220)
+                            save
+                        }
+                        VStack(spacing: 8) { save; rail }
+                    }
                 } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 6) {
+                            editingTools
+                            save
+                        }
+                        VStack(spacing: 8) {
+                            editingTools
+                            save
+                        }
+                    }
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 10) {
                             layouts
@@ -585,17 +622,15 @@ struct ProofView: View {
             if room.saved { room.playing = false; sharing = true }
             else { room.save() }
         } label: {
-            if room.saving {
-                ProgressView().tint(.black).frame(minWidth: 56, minHeight: 32)
-            } else {
-                Label(room.saved ? "分享" : "保存", systemImage: room.saved ? "square.and.arrow.up" : "square.and.arrow.down")
-                    .labelStyle(.titleAndIcon).font(.subheadline.bold()).fixedSize()
-                    .frame(minWidth: 56, minHeight: 32)
-            }
+            Label(room.saved ? "分享" : "保存", systemImage: room.saved ? "square.and.arrow.up" : "square.and.arrow.down")
+                .labelStyle(.titleAndIcon).font(.subheadline.bold()).fixedSize()
+                .frame(minWidth: 56, minHeight: 32)
+                .opacity(room.saving ? 0 : 1)
+                .overlay { if room.saving { ProgressView().tint(.white) } }
         }
         .buttonStyle(.glassProminent).buttonBorderShape(.capsule).frame(minHeight: 44)
         .tint(room.saved ? Darkroom.paper : Darkroom.amber)
-        .foregroundStyle(.black)
+        .foregroundStyle(room.live == nil || !interactive ? Darkroom.paper : .black)
         .disabled(room.saving || room.live == nil || !interactive)
         .accessibilityLabel(room.saved ? "分享已保存的版本" : "保存实况到照片")
         .accessibilityIdentifier("proof.save")

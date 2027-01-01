@@ -638,6 +638,7 @@ struct ProofView: View {
 
     private var save: some View {
         Button {
+            guard room.live != nil, interactive else { return }
             if room.saved { room.playing = false; sharing = true }
             else { room.save() }
         } label: {

@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreVideo
 import Foundation
 
 /// Counts the active pixels before orientation and crop. Keep small rolls
@@ -28,6 +29,15 @@ public enum RenderRecovery: Sendable, Equatable {
     case memory, mediaReset, codecBusy, storage, access, decode, encode, other
 
     public init(_ error: any Error) {
+        if let failure = error as? CVError {
+            switch failure {
+            case .allocationFailed, .poolAllocationFailed, .wouldExceedAllocationThreshold:
+                self = .memory
+            default:
+                self = .other
+            }
+            return
+        }
         if let failure = error as? FilmError {
             switch failure {
             case .invalidFrame: self = .decode

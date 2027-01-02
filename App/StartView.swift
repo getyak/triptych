@@ -26,6 +26,17 @@ struct StartView: View {
                         .frame(height: max(210, min(proxy.size.height - 314, proxy.size.width * 1.44)))
                     layoutChoices
                         .padding(.horizontal, 16).padding(.top, 4)
+                    if room.stopped {
+                        Button { room.resume() } label: {
+                            Label("继续显影上一组", systemImage: "play.fill")
+                                .font(.subheadline.weight(.medium))
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.glass)
+                        .padding(.horizontal, 20).padding(.top, 8)
+                        .accessibilityIdentifier("start.resume")
+                        .accessibilityHint("素材已保留，继续会重做当前步骤")
+                    }
                     Spacer(minLength: 12)
                     VStack(spacing: 10) {
                         Text("手选 3–30 张实况，或一键自动挑选")

@@ -116,6 +116,9 @@ final class Room {
     private(set) var live: PHLivePhoto?
     private(set) var progress = 0
     private(set) var busy = false
+    private(set) var stopping = false
+    private(set) var stopped = false
+    private(set) var atHome = false
     private(set) var retrying = false
     private(set) var saving = false
     private(set) var closing = false
@@ -178,9 +181,9 @@ final class Room {
         endGrace()
         dial.prepare()
         if roll != nil { refreshQueue() }
-        guard !closing, !saving, !picker, !busy else { return }
+        guard !closing, !saving, !picker, !busy, !stopping else { return }
         if roll == nil { load() }
-        else if live == nil && failure == nil { resume() }
+        else if live == nil && failure == nil && !stopped { resume() }
     }
 
     func background() {
@@ -256,7 +259,7 @@ final class Room {
     /// A suspended first render may need resuming even when the picker was
     /// dismissed by a swipe and its delegate supplied no selection.
     func pickerDismissed() {
-        guard foreground, !picker, roll != nil, failure == nil, live == nil else { return }
+        guard foreground, !picker, roll != nil, failure == nil, live == nil, !stopped, !stopping else { return }
         resume()
     }
 
@@ -268,7 +271,9 @@ final class Room {
     }
 
     func openQueued(_ id: UUID) {
-        guard queued.contains(id), !picker, !saving, !closing else { return }
+        guard queued.contains(id), !picker, !saving, !closing, !busy, !stopping else { return }
+        stopped = false
+        atHome = false
         if roll == nil { load(preferred: id) }
         else { finish(switchingTo: id) }
     }
@@ -286,6 +291,9 @@ final class Room {
         switch result {
         case .success(let id):
             if let addition = request.addition { appendNotice = (id, addition.active.pairs.count) }
+            stopped = false
+            stopping = false
+            atHome = false
             if roll == nil { load(preferred: id) }
             else { finish(switchingTo: id) }
         case .failure(let error): notify(error)
@@ -306,15 +314,56 @@ final class Room {
     }
 
     func resume() {
-        guard !saving, !closing, !busy else { return }
+        guard !saving, !closing, !busy, !stopping else { return }
+        stopped = false
+        atHome = false
         if draft != nil {
             if foreground { light.start() }
             develop()
         } else { load() }
     }
 
+    /// Stop the active develop pass without discarding the imported roll or
+    /// pending edits. "Stopped" is published only after the cancelled task
+    /// has released its resources and the draft has been written.
+    func stop() {
+        guard busy, !closing, !saving, !stopping, !stopped else { return }
+        stopping = true
+        let prior = work
+        work = nil
+        prior?.cancel()
+        revision = UUID()
+        busy = false
+        progress = 0
+        comparing = false
+        retrying = false
+        endGrace()
+        light.pause()
+        #if DEBUG
+        measurements.finish(complete: false)
+        #endif
+        let rollID = roll?.id
+        Task { [weak self] in
+            await prior?.value
+            guard let self else { return }
+            if let rollID, let draft = self.draft {
+                try? await self.files.record(draft, id: rollID)
+            }
+            guard self.stopping else { return }
+            self.stopping = false
+            self.stopped = true
+        }
+    }
+
+    func leaveStopped() {
+        guard stopped, !busy, !stopping, !closing, !saving else { return }
+        atHome = true
+    }
+
     private func load(preferred: UUID? = nil) {
         guard !busy, !saving, !closing, draft == nil else { return }
+        stopped = false
+        atHome = false
         let id = UUID()
         revision = id
         busy = true
@@ -707,7 +756,7 @@ final class Room {
                     #if DEBUG
                     measurements.finish(complete: false)
                     #endif
-                    alert = "这次搭配未能完成，已保留原版。可以换一组或手动换片。"
+                    alert = "这次搭配未能完成，已保留原版。可以重新搭配或手动换片。"
                     return
                 }
                 if !foreground { suspend(); return }

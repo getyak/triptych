@@ -60,7 +60,7 @@ struct ProofView: View {
     @State private var pressing = false
     @GestureState private var touching = false
 
-    private var interactive: Bool { !room.remixPending && !room.saving && !room.closing && !room.pending }
+    private var interactive: Bool { !room.remixPending && !room.saving && !room.closing && !room.pending && !room.stopping && !room.stopped }
     private var controls: Bool { !room.focused || voiceOver || switchControl || type.isAccessibilitySize }
     private var immersivePlayback: Bool {
         room.playing && !voiceOver && !switchControl && !type.isAccessibilitySize
@@ -419,67 +419,106 @@ struct ProofView: View {
 
     private func footer(singleRow: Bool) -> some View {
         VStack(spacing: 8) {
-            if needsHint && room.live != nil && !room.saved && !room.pending && !room.playing
-                && room.queued.isEmpty && !type.isAccessibilitySize {
-                Text("轻点一格调整取景 · 长按播放")
-                    .font(.footnote.weight(.medium))
-                    .printCaption().allowsHitTesting(false)
-            }
-            if visibleRestore != nil || confirmation || showsDraftState || !room.queued.isEmpty {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 16) { proofStatus }
-                    VStack(spacing: 4) { proofStatus }
-                }
-            }
-            if room.pending {
-                Text("上次保存时中断。请先在「照片」中确认结果。")
-                Button("已经存好") { room.resolveSave(alreadySaved: true) }.buttonStyle(.glass)
-                Button("没有存入，回到编辑") { room.resolveSave(alreadySaved: false) }.buttonStyle(.glass)
-            } else if let message = room.failure {
-                Text(message).font(.callout).multilineTextAlignment(.center)
-                Button("重试") { room.resume() }.buttonStyle(.glass).frame(minHeight: 44)
-            } else if room.busy && room.retrying {
-                Text("正在分段重试，保留原画质与声音设置")
-                    .font(.callout).multilineTextAlignment(.center)
-            }
-            if singleRow {
-                HStack(spacing: 8) {
-                    rail
-                    adjustments(compact: true).frame(width: 113).disabled(!interactive)
-                    save
-                }
+            if room.stopping {
+                Text("正在停止…").font(.callout.weight(.medium))
+                ProgressView().controlSize(.small)
+            } else if room.stopped {
+                stoppedPanel
             } else {
-                if type.isAccessibilitySize {
-                    editingTools
+                if needsHint && room.live != nil && !room.saved && !room.pending && !room.playing
+                    && room.queued.isEmpty && !type.isAccessibilitySize {
+                    Text("轻点一格调整取景 · 长按播放")
+                        .font(.footnote.weight(.medium))
+                        .printCaption().allowsHitTesting(false)
+                }
+                if visibleRestore != nil || confirmation || showsDraftState || !room.queued.isEmpty {
                     ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 14) {
-                            rail.frame(minWidth: 220)
-                            save
-                        }
-                        VStack(spacing: 8) { save; rail }
+                        HStack(spacing: 16) { proofStatus }
+                        VStack(spacing: 4) { proofStatus }
+                    }
+                }
+                if room.pending {
+                    Text("上次保存时中断。请先在「照片」中确认结果。")
+                    Button("已经存好") { room.resolveSave(alreadySaved: true) }.buttonStyle(.glass)
+                    Button("没有存入，回到编辑") { room.resolveSave(alreadySaved: false) }.buttonStyle(.glass)
+                } else if let message = room.failure {
+                    Text(message).font(.callout).multilineTextAlignment(.center)
+                    Button("重试") { room.resume() }.buttonStyle(.glass).frame(minHeight: 44)
+                } else if room.busy && room.retrying {
+                    Text("正在分段重试，保留原画质与声音设置")
+                        .font(.callout).multilineTextAlignment(.center)
+                }
+                if room.busy && !room.closing {
+                    Button("停止显影") { room.stop() }
+                        .font(.footnote.weight(.medium))
+                        .buttonStyle(.glass)
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("proof.stop")
+                }
+                if singleRow {
+                    HStack(spacing: 8) {
+                        rail
+                        adjustments(compact: true).frame(width: 113).disabled(!interactive)
+                        save
                     }
                 } else {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 6) {
-                            editingTools
-                            save
+                    if type.isAccessibilitySize {
+                        editingTools
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 14) {
+                                rail.frame(minWidth: 220)
+                                save
+                            }
+                            VStack(spacing: 8) { save; rail }
                         }
-                        VStack(spacing: 8) {
-                            editingTools
-                            save
+                    } else {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 6) {
+                                editingTools
+                                save
+                            }
+                            VStack(spacing: 8) {
+                                editingTools
+                                save
+                            }
                         }
-                    }
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 10) {
-                            layouts
-                            rail.frame(minWidth: 130)
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 10) {
+                                layouts
+                                rail.frame(minWidth: 130)
+                            }
+                            VStack(spacing: 8) { layouts; rail }
                         }
-                        VStack(spacing: 8) { layouts; rail }
                     }
                 }
             }
         }
         .padding(.horizontal, singleRow ? 10 : 16).padding(.bottom, 10)
+    }
+
+    private var stoppedPanel: some View {
+        VStack(spacing: 8) {
+            Text("已停止显影，素材已保留").font(.headline)
+            Text("只在本机处理，原片不变。继续时会重做当前步骤。")
+                .font(.footnote).multilineTextAlignment(.center)
+                .foregroundStyle(Darkroom.paper.opacity(0.78))
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    Button("继续显影") { room.resume() }.buttonStyle(.glassProminent)
+                        .foregroundStyle(.black)
+                        .accessibilityIdentifier("proof.resume")
+                    Button("返回首页") { room.leaveStopped() }.buttonStyle(.glass)
+                        .accessibilityIdentifier("proof.home")
+                }
+                VStack(spacing: 8) {
+                    Button("继续显影") { room.resume() }.buttonStyle(.glassProminent)
+                        .foregroundStyle(.black)
+                        .accessibilityIdentifier("proof.resume")
+                    Button("返回首页") { room.leaveStopped() }.buttonStyle(.glass)
+                        .accessibilityIdentifier("proof.home")
+                }
+            }.controlSize(.large)
+        }
     }
 
     // A new line inserted above the controls can push the rail below the
@@ -513,9 +552,9 @@ struct ProofView: View {
     private var remixTitle: String {
         let locked = edit.locks.count
         if room.comparing { return "正在评片" }
-        if locked > 0 { return "锁 \(locked) 格 · 重搭" }
+        if locked > 0 { return "锁 \(locked) 格 · 重新搭配" }
         if edit.layout == .best { return "换一张" }
-        return room.count == edit.indices.count ? "换顺序" : "换一组"
+        return room.count == edit.indices.count ? "换顺序" : "重新搭配"
     }
 
     private var editingTools: some View {
@@ -563,22 +602,26 @@ struct ProofView: View {
                     .accessibilityHint("在副本中增加照片，原草稿会保留")
                     if edit.layout == .triptych, let options = room.direction?.triptychOptions.filter({ edit.accepts($0) }),
                        options.contains(where: { $0 != edit.indices }) {
-                        ForEach(options.indices, id: \.self) { i in
-                            let indices = options[i]
-                            Button {
-                                room.change { $0.arrange(indices) }
-                            } label: {
-                                let title = "整套 " + indices.map { String($0 + 1) }.joined(separator: " / ")
-                                if edit.indices == indices { Label(title, systemImage: "checkmark") }
-                                else { Text(title) }
+                        Menu {
+                            ForEach(options.indices, id: \.self) { i in
+                                let indices = options[i]
+                                Button {
+                                    room.change { $0.arrange(indices) }
+                                } label: {
+                                    let title = "整套 " + indices.map { String($0 + 1) }.joined(separator: " / ")
+                                    if edit.indices == indices { Label(title, systemImage: "checkmark") }
+                                    else { Text(title) }
+                                }
                             }
+                        } label: {
+                            Label("整套换片，可撤销", systemImage: "rectangle.stack")
                         }
                     }
                     Button("尝试优化搭配", systemImage: "wand.and.stars") { room.remix(onlyIfBetter: true) }
                         .disabled(room.busy || edit.locks.count == edit.indices.count)
                 }
                 Section("调整") {
-                    ForEach(edit.indices.indices, id: \.self) { i in
+                    ForEach(edit.indices.indices.reversed(), id: \.self) { i in
                         Button("调整第 \(i + 1) 格") { selectPanel(i) }
                     }
                 }

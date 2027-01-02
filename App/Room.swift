@@ -375,9 +375,15 @@ final class Room {
         }
     }
 
-    func leaveStopped() {
-        guard stopped, !busy, !stopping, !closing, !saving, stopIssue == nil else { return }
+    func leaveStopped(allowUnsaved: Bool = false) {
+        guard stopped, !busy, !stopping, !closing, !saving else { return }
+        guard stopIssue == nil || allowUnsaved else { return }
         atHome = true
+    }
+
+    func reopenStopped() {
+        guard stopped, !busy, !stopping, !closing, !saving else { return }
+        atHome = false
     }
 
     private func load(preferred: UUID? = nil) {

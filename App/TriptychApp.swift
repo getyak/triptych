@@ -85,11 +85,17 @@ struct DarkroomView: View {
                     Text("编辑记录尚未保存").font(.title2.weight(.medium))
                     Text(issue).font(.callout).multilineTextAlignment(.center)
                         .foregroundStyle(Darkroom.paper.opacity(0.8))
+                    Text("暂离后编辑仍在内存中，请尽快回来重试；关闭 App 会丢失未保存的编辑。")
+                        .font(.footnote).multilineTextAlignment(.center)
+                        .foregroundStyle(Darkroom.paper.opacity(0.7))
                     if room.saving { ProgressView() }
                     Button("重试保存") { room.retrySaveStopped() }.buttonStyle(.glassProminent)
                         .foregroundStyle(.black)
                         .disabled(room.saving)
                         .accessibilityIdentifier("processing.retry-save")
+                    Button("暂离首页") { room.leaveStopped(allowUnsaved: true) }.frame(minHeight: 44)
+                        .disabled(room.saving)
+                        .accessibilityIdentifier("processing.leave-unsaved")
                 } else {
                     Text("已停止显影").font(.title2.weight(.medium))
                     Text("素材已保留。只在本机处理，原片不变；继续时会重做当前步骤。")

@@ -86,7 +86,12 @@ struct ProofView: View {
             } else {
                 GeometryReader { viewport in
                     let wide = viewport.size.width >= 390 && viewport.size.height > viewport.size.width
-                    editor(singleRow: wide && type <= .large && legibility != .bold && !voiceOver && !switchControl)
+                    let regular = type <= .large && legibility != .bold && !voiceOver && !switchControl
+                    if !wide && regular {
+                        narrowEditor
+                    } else {
+                        editor(singleRow: wide && regular)
+                    }
                 }
             }
         }
@@ -166,6 +171,25 @@ struct ProofView: View {
         .sheet(isPresented: Binding(get: { room.adjusting != nil }, set: { if !$0 { room.adjusting = nil } })) {
             if let slot = room.adjusting {
                 FrameSheet(room: room, slot: slot).roomPrivacy().presentationDetents([.height(546), .large])
+            }
+        }
+    }
+
+    // On narrow screens keep the full composition between the top bar and the
+    // tools so no panel is hidden behind floating controls; 看图 still expands.
+    private var narrowEditor: some View {
+        VStack(spacing: 0) {
+            toolbar(compact: true)
+            GeometryReader { area in
+                ScrollView {
+                    VStack(spacing: 4) {
+                        artwork.frame(height: max(260, area.size.height - 164))
+                        footer(singleRow: false).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(minHeight: area.size.height)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .clipped()
             }
         }
     }
@@ -512,11 +536,17 @@ struct ProofView: View {
                 Text("编辑记录尚未保存").font(.headline)
                 Text(issue).font(.footnote).multilineTextAlignment(.center)
                     .foregroundStyle(Darkroom.paper.opacity(0.78))
+                Text("暂离后编辑仍在内存中，请尽快回来重试；关闭 App 会丢失未保存的编辑。")
+                    .font(.footnote).multilineTextAlignment(.center)
+                    .foregroundStyle(Darkroom.paper.opacity(0.7))
                 if room.saving { ProgressView().controlSize(.small) }
                 Button("重试保存") { room.retrySaveStopped() }.buttonStyle(.glassProminent)
                     .foregroundStyle(.black)
                     .disabled(room.saving)
                     .accessibilityIdentifier("proof.retry-save")
+                Button("暂离首页") { room.leaveStopped(allowUnsaved: true) }.buttonStyle(.glass)
+                    .disabled(room.saving)
+                    .accessibilityIdentifier("proof.leave-unsaved")
             }.controlSize(.large)
         } else {
             VStack(spacing: 8) {
@@ -640,12 +670,17 @@ struct ProofView: View {
                             Label("整套换片，可撤销", systemImage: "rectangle.stack")
                         }
                     }
-                    Button("尝试优化搭配", systemImage: "wand.and.stars") { room.remix(onlyIfBetter: true) }
+                    Button("自动择优搭配", systemImage: "wand.and.stars") { room.remix(onlyIfBetter: true) }
                         .disabled(room.busy || edit.locks.count == edit.indices.count)
+                        .accessibilityHint("比较其他组合，只有技术检查更高才采用")
                 }
                 Section("调整") {
-                    ForEach(edit.indices.indices.reversed(), id: \.self) { i in
-                        Button("调整第 \(i + 1) 格") { selectPanel(i) }
+                    Menu {
+                        ForEach(edit.indices.indices.reversed(), id: \.self) { i in
+                            Button("调整第 \(i + 1) 格") { selectPanel(i) }
+                        }
+                    } label: {
+                        Label("调整某一格", systemImage: "slider.horizontal.3")
                     }
                 }
             } label: {

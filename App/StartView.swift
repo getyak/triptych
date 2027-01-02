@@ -27,15 +27,18 @@ struct StartView: View {
                     layoutChoices
                         .padding(.horizontal, 16).padding(.top, 4)
                     if room.stopped {
-                        Button { room.resume() } label: {
-                            Label("继续显影上一组", systemImage: "play.fill")
+                        Button {
+                            if room.stopIssue == nil { room.resume() } else { room.reopenStopped() }
+                        } label: {
+                            Label(room.stopIssue == nil ? "继续显影上一组" : "继续处理未保存的编辑",
+                                  systemImage: room.stopIssue == nil ? "play.fill" : "exclamationmark.triangle.fill")
                                 .font(.subheadline.weight(.medium))
                                 .frame(maxWidth: .infinity, minHeight: 44)
                         }
                         .buttonStyle(.glass)
                         .padding(.horizontal, 20).padding(.top, 8)
                         .accessibilityIdentifier("start.resume")
-                        .accessibilityHint("素材已保留，继续会重做当前步骤")
+                        .accessibilityHint(room.stopIssue == nil ? "素材已保留，继续会重做当前步骤" : "编辑记录尚未保存，请回来重试保存")
                     }
                     Spacer(minLength: 12)
                     VStack(spacing: 10) {

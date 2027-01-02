@@ -87,7 +87,7 @@ struct ProofView: View {
                 GeometryReader { viewport in
                     let wide = viewport.size.width >= 390 && viewport.size.height > viewport.size.width
                     let regular = type <= .large && legibility != .bold && !voiceOver && !switchControl
-                    if !wide && regular {
+                    if !wide && !type.isAccessibilitySize {
                         narrowEditor
                     } else {
                         editor(singleRow: wide && regular)
@@ -177,19 +177,28 @@ struct ProofView: View {
 
     // On narrow screens keep the full composition between the top bar and the
     // tools so no panel is hidden behind floating controls; 看图 still expands.
-    private var narrowEditor: some View {
-        VStack(spacing: 0) {
-            toolbar(compact: true)
-            GeometryReader { area in
-                ScrollView {
-                    VStack(spacing: 4) {
-                        artwork.frame(height: max(260, area.size.height - 164))
-                        footer(singleRow: false).fixedSize(horizontal: false, vertical: true)
+    @ViewBuilder private var narrowEditor: some View {
+        if controls && !immersivePlayback {
+            VStack(spacing: 0) {
+                toolbar(compact: false)
+                GeometryReader { area in
+                    ScrollView {
+                        VStack(spacing: 4) {
+                            artwork.frame(height: max(260, area.size.height - 164))
+                            footer(singleRow: false).fixedSize(horizontal: false, vertical: true)
+                        }
+                        .frame(minHeight: area.size.height)
                     }
-                    .frame(minHeight: area.size.height)
+                    .scrollBounceBehavior(.basedOnSize)
+                    .clipped()
                 }
-                .scrollBounceBehavior(.basedOnSize)
-                .clipped()
+            }
+        } else {
+            ZStack {
+                if let image = room.preview {
+                    EdgeLight(image: image).ignoresSafeArea()
+                }
+                artwork.ignoresSafeArea()
             }
         }
     }
@@ -605,9 +614,9 @@ struct ProofView: View {
     private var remixTitle: String {
         let locked = edit.locks.count
         if room.comparing { return "正在评片" }
-        if locked > 0 { return "锁 \(locked) 格 · 重新搭配" }
+        if locked > 0 { return "锁 \(locked) 格 · 换个搭配" }
         if edit.layout == .best { return "换一张" }
-        return room.count == edit.indices.count ? "换顺序" : "重新搭配"
+        return room.count == edit.indices.count ? "换顺序" : "换个搭配"
     }
 
     private var editingTools: some View {
@@ -670,9 +679,9 @@ struct ProofView: View {
                             Label("整套换片，可撤销", systemImage: "rectangle.stack")
                         }
                     }
-                    Button("自动择优搭配", systemImage: "wand.and.stars") { room.remix(onlyIfBetter: true) }
+                    Button("检查更优搭配", systemImage: "wand.and.stars") { room.remix(onlyIfBetter: true) }
                         .disabled(room.busy || edit.locks.count == edit.indices.count)
-                        .accessibilityHint("比较其他组合，只有技术检查更高才采用")
+                        .accessibilityHint("比较其他组合，只有技术检查更高才替换原版")
                 }
                 Section("调整") {
                     Menu {

@@ -34,8 +34,10 @@ public struct AutoPrintFinder: Sendable {
     }
 
     @concurrent public func isValid(_ candidate: AutoPrintCandidate, settings: AutoPrintSettings,
-                                    now: Date, calendar: Calendar) async -> Bool {
-        guard settings.isEnabled, candidate.moments.count >= AutoPrintPlanner.minimum else { return false }
+                                    now: Date, calendar: Calendar,
+                                    ignored: [AutoPrintInterval], excluding: Set<String>) async -> Bool {
+        guard settings.isEnabled, candidate.moments.count >= AutoPrintPlanner.minimum,
+              !ignored.contains(where: { $0.overlaps(candidate.segment) }) else { return false }
         let ids = candidate.moments.map(\.id)
         let fetched = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
         var assets: [String: AutoPrintAsset] = [:]
@@ -47,7 +49,8 @@ public struct AutoPrintFinder: Sendable {
             guard let asset = assets[moment.id] else { return false }
             projected.append(asset)
         }
-        let eligible = AutoPrintPlanner.eligible(projected, settings: settings, now: now, calendar: calendar)
+        let eligible = AutoPrintPlanner.eligible(projected, settings: settings, now: now, calendar: calendar,
+                                                  excluding: excluding)
         let byID = Dictionary(eligible.map { ($0.id, $0.capturedAt) }, uniquingKeysWith: { first, _ in first })
         return candidate.moments.allSatisfy { byID[$0.id] == $0.capturedAt }
     }
@@ -89,8 +92,27 @@ public struct AutoPrintFinder: Sendable {
                        isFavorite: asset.isFavorite)
     }
 
+    /// A task-group race turns the deadline into real cancellation. The copy
+    /// path honours cancellation, so a stalled PhotoKit request cannot outlive it.
     private static func hasThreeVerified(_ moments: [AutoPrintMoment],
                                          deadline: ContinuousClock.Instant) async -> Bool {
+        await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                await Self.verifyThree(moments, deadline: deadline)
+            }
+            group.addTask {
+                do { try await Task.sleep(until: deadline, clock: .continuous) }
+                catch { return false }
+                return false
+            }
+            let result = await group.next() ?? false
+            group.cancelAll()
+            return result
+        }
+    }
+
+    private static func verifyThree(_ moments: [AutoPrintMoment],
+                                    deadline: ContinuousClock.Instant) async -> Bool {
         let ids = moments.map(\.id)
         let fetched = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
         var assets: [String: PHAsset] = [:]
@@ -106,8 +128,8 @@ public struct AutoPrintFinder: Sendable {
                     at: folder, withIntermediateDirectories: false,
                     attributes: [.protectionKey: FileProtectionType.complete])
                 defer { try? FileManager.default.removeItem(at: folder) }
-                let identifier = try await ImportStore.check(asset, in: folder)
-                if Task.isCancelled { return false }
+                let identifier = try await ImportStore.check(asset, in: folder, timeout: .seconds(5))
+                if Task.isCancelled || ContinuousClock.now >= deadline { return false }
                 if verified.insert(identifier).inserted,
                    verified.count >= AutoPrintPlanner.minimum { return true }
             } catch is CancellationError {

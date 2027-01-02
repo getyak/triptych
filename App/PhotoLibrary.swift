@@ -6,7 +6,7 @@ import Synchronization
 import UIKit
 
 enum PhotoIssue: Error {
-    case denied, loading, invalid, saving, insufficient(Int)
+    case denied, loading, invalid, saving, insufficient(Int), autoStale
 }
 
 struct QuickImportOutcome: Sendable {
@@ -42,12 +42,17 @@ actor PhotoLibrary {
             output.finish()
             cancel(token)
         }
-        for try await result in stream {
+        return try await withTaskCancellationHandler {
             try Task.checkCancellation()
-            return result
+            for try await result in stream {
+                try Task.checkCancellation()
+                return result
+            }
+            try Task.checkCancellation()
+            throw PhotoIssue.invalid
+        } onCancel: {
+            output.finish(throwing: CancellationError())
         }
-        try Task.checkCancellation()
-        throw PhotoIssue.invalid
     }
 
     func preflight(_ pair: LivePair) async throws -> PHLivePhoto {
@@ -181,21 +186,39 @@ actor PhotoLibrary {
 
     /// One-tap intake for a frozen automatic suggestion. It reuses the normal
     /// validation and skip rules, so stale items cannot be reported as success.
-    func importAuto(_ candidate: AutoPrintCandidate, layout: PrintLayout,
+    func importAuto(_ input: AutoImport, layout: PrintLayout,
                     progress: @escaping @MainActor @Sendable (Int, Int) -> Void) async throws -> IntakeReport {
         try Task.checkCancellation()
         let permission = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
         try Task.checkCancellation()
         guard permission == .authorized || permission == .limited else { throw PhotoIssue.denied }
+        let candidate = input.candidate
+        guard input.settings.isEnabled, candidate.moments.count >= AutoPrintPlanner.minimum,
+              !input.ignored.contains(where: { $0.overlaps(candidate.segment) }) else {
+            throw PhotoIssue.autoStale
+        }
         let ids = candidate.moments.map(\.id)
         let fetched = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
         var byID: [String: PHAsset] = [:]
         fetched.enumerateObjects { asset, _, _ in byID[asset.localIdentifier] = asset }
-        let chosen = ids.compactMap { byID[$0] }.filter {
-            $0.mediaSubtypes.contains(.photoLive) && !$0.isHidden
+        var projected: [AutoPrintAsset] = []
+        for moment in candidate.moments {
+            guard let asset = byID[moment.id] else { throw PhotoIssue.autoStale }
+            projected.append(AutoPrintAsset(
+                id: asset.localIdentifier, capturedAt: asset.creationDate,
+                isLive: asset.mediaSubtypes.contains(.photoLive), isHidden: asset.isHidden,
+                isFavorite: asset.isFavorite))
         }
+        let eligible = AutoPrintPlanner.eligible(projected, settings: input.settings, now: Date(),
+                                                  calendar: .current, excluding: input.excluding)
+        let eligibleByID = Dictionary(eligible.map { ($0.id, $0.capturedAt) },
+                                      uniquingKeysWith: { first, _ in first })
+        guard candidate.moments.allSatisfy({ eligibleByID[$0.id] == $0.capturedAt }) else {
+            throw PhotoIssue.autoStale
+        }
+        let chosen = candidate.moments.compactMap { byID[$0.id] }
         let count = chosen.count
-        guard Journey.size.contains(count) else { throw PhotoIssue.insufficient(count) }
+        guard Journey.size.contains(count) else { throw PhotoIssue.autoStale }
         await progress(0, count)
         return try await ImportStore().enqueue(count: count, layout: layout, progress: { progress($0, count) }) {
             [self] index in

@@ -4,12 +4,19 @@ import MediaEngine
 import Photos
 import SwiftUI
 
+struct AutoImport: Sendable {
+    let candidate: AutoPrintCandidate
+    let settings: AutoPrintSettings
+    let ignored: [AutoPrintInterval]
+    let excluding: Set<String>
+}
+
 struct ImportRequest: Identifiable {
     let id = UUID()
     let scope: QuickScope?
     let layout: PrintLayout
     var addition: RollAddition? = nil
-    var auto: AutoPrintCandidate? = nil
+    var auto: AutoImport? = nil
     var onQuickDates: (@MainActor ([Date]) -> Void)? = nil
     var limit: Int { Journey.size.upperBound - (addition?.active.pairs.count ?? 0) }
 }
@@ -39,8 +46,8 @@ struct LiveImportPicker: View {
 
     var body: some View {
         Group {
-            if let candidate = request.auto, !manual {
-                AutoImportView(candidate: candidate, layout: request.layout,
+            if let input = request.auto, !manual {
+                AutoImportView(input: input, layout: request.layout,
                                manual: { manual = true }, completion: completion)
             } else if let scope = request.scope, !manual {
                 QuickImportView(scope: scope, layout: request.layout, manual: { manual = true },
@@ -178,7 +185,7 @@ private struct QuickImportView: View {
 
 
 private struct AutoImportView: View {
-    let candidate: AutoPrintCandidate
+    let input: AutoImport
     let layout: PrintLayout
     let manual: @MainActor () -> Void
     let completion: @MainActor (Result<UUID, Error>?) -> Void
@@ -187,7 +194,6 @@ private struct AutoImportView: View {
     @State private var work: Task<Void, Never>?
     @State private var message: String?
     @State private var denied = false
-    @State private var limited = false
     @State private var checked = 0
     @State private var total = 0
     @State private var committed: IntakeReport?
@@ -216,8 +222,8 @@ private struct AutoImportView: View {
                             .tint(Darkroom.amber)
                             .foregroundStyle(.black)
                             .accessibilityIdentifier("auto.manual")
-                        if denied || limited, let url = URL(string: UIApplication.openSettingsURLString) {
-                            Button(denied ? "打开设置" : "管理可访问照片") { openURL(url) }
+                        if denied, let url = URL(string: UIApplication.openSettingsURLString) {
+                            Button("打开设置") { openURL(url) }
                         }
                     } else if total > 0 {
                         ProgressView(value: Double(checked), total: Double(total)).tint(Darkroom.amber)
@@ -251,7 +257,7 @@ private struct AutoImportView: View {
         work = Task {
             defer { work = nil }
             do {
-                let report = try await PhotoLibrary().importAuto(candidate, layout: layout) {
+                let report = try await PhotoLibrary().importAuto(input, layout: layout) {
                     checked = $0
                     total = $1
                 }
@@ -268,18 +274,12 @@ private struct AutoImportView: View {
             } catch PhotoIssue.denied {
                 denied = true
                 message = "没有图库读取权限。你仍然可以用系统选片器手选实况。"
-            } catch PhotoIssue.insufficient(let count) {
-                limited = PHPhotoLibrary.authorizationStatus(for: .readWrite) == .limited
-                if limited {
-                    message = "当前可访问的照片里，这组实况已不够 3 张。可以管理可访问照片，或手选至少 3 张实况。"
-                } else if count < Journey.size.lowerBound {
-                    let available = max(count, 0)
-                    message = "这组现在只有 \(available) 张可用实况，还差 \(Journey.size.lowerBound - available) 张。回到首页刷新后再试，或从相册手选。"
-                } else {
-                    message = "这组实况超过 30 张，请从相册手选。"
-                }
-            } catch let shortage as IntakeShortfall {
-                message = "这组有 \(shortage.retained.count) 张可用实况，还差 \(shortage.needed) 张。回到首页刷新后再试，或从相册手选。"
+            } catch PhotoIssue.autoStale {
+                completion(.failure(PhotoIssue.autoStale))
+            } catch PhotoIssue.insufficient {
+                completion(.failure(PhotoIssue.autoStale))
+            } catch is IntakeShortfall {
+                completion(.failure(PhotoIssue.autoStale))
             } catch {
                 message = (error as? IntakeError ?? .unavailable).localizedDescription
             }

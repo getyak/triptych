@@ -26,6 +26,12 @@ actor ProofFiles {
             where file.pathExtension == "proof" {
             try fm.removeItem(at: file)
         }
+        let temporary = FileManager.default.temporaryDirectory
+        if let leftovers = try? fm.contentsOfDirectory(at: temporary, includingPropertiesForKeys: nil) {
+            for item in leftovers where item.lastPathComponent.hasPrefix("TriptychAuto-") {
+                try? fm.removeItem(at: item)
+            }
+        }
     }
 
     private var preference: URL { directory.appending(path: "mood.json") }

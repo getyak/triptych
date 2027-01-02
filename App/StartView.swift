@@ -136,7 +136,7 @@ struct StartView: View {
                 .font(.caption).foregroundStyle(Darkroom.paper.opacity(0.66))
                 .accessibilityIdentifier("start.auto.found")
             HStack(spacing: 6) {
-                Button { room.useAutoCandidate() } label: {
+                Button { Task { await room.useAutoCandidate() } } label: {
                     Label("用这组显影", systemImage: "sparkles")
                         .font(.subheadline.weight(.medium))
                         .frame(maxWidth: .infinity, minHeight: 44)
@@ -175,7 +175,8 @@ struct StartView: View {
             Button("撤销") { Task { await room.undoHideAutoCandidate() } }
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(Darkroom.amber)
-                .frame(minHeight: 44)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
                 .accessibilityIdentifier("start.auto.undo")
         }
         .buttonStyle(.plain)

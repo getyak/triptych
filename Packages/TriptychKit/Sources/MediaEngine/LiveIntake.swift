@@ -48,7 +48,7 @@ extension ImportStore {
                 sink.yield(photo)
                 sink.finish()
             }
-            do { return try await receive(stream, sink) }
+            do { return try await receive(stream, sink, timeout: .seconds(90)) }
             catch {
                 request.cancel()
                 throw error
@@ -77,7 +77,14 @@ extension ImportStore {
     }
 
     private func stage(_ photo: PHLivePhoto, index: Int, in folder: URL) async throws -> IntakeFrame {
-        let resources = PHAssetResource.assetResources(for: photo)
+        try await Self.validate(resources: PHAssetResource.assetResources(for: photo),
+                                index: index, in: folder)
+    }
+
+    /// Copy and verify one current Live pair into a caller-owned folder. Shared by
+    /// normal intake and the automatic suggestion's bounded material check.
+    fileprivate static func validate(resources: [PHAssetResource], index: Int,
+                                     in folder: URL, timeout: Duration = .seconds(90)) async throws -> IntakeFrame {
         let edited = resources.contains { [.fullSizePhoto, .fullSizePairedVideo].contains($0.type) }
         // A lone edited resource must not silently bring back an older image or sound.
         guard let still = resources.first(where: { $0.type == (edited ? .fullSizePhoto : .photo) }),
@@ -93,10 +100,10 @@ extension ImportStore {
         }
         let imageURL = folder.appending(path: "\(index).\(type.rawValue)")
         let movieURL = folder.appending(path: "\(index).mov")
-        try await copy(still, to: imageURL)
-        try await copy(movie, to: movieURL)
+        try await copy(still, to: imageURL, timeout: timeout)
+        try await copy(movie, to: movieURL, timeout: timeout)
         try Task.checkCancellation()
-        let identifier = try Self.photoIdentifier(imageURL)
+        let identifier = try photoIdentifier(imageURL)
         let position = index + 1
         let asset = AVURLAsset(url: movieURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         guard let track = try? await asset.loadTracks(withMediaType: .video).first,
@@ -136,7 +143,7 @@ extension ImportStore {
 
     /// A serial PhotoKit callback streams a single chunk at a time into the file.
     /// Closing under the same lock fences late callbacks after timeout/cancel.
-    private func copy(_ resource: PHAssetResource, to url: URL) async throws {
+    private static func copy(_ resource: PHAssetResource, to url: URL, timeout: Duration) async throws {
         try Task.checkCancellation()
         guard FileManager.default.createFile(atPath: url.path, contents: nil,
                                              attributes: [.protectionKey: FileProtectionType.complete])
@@ -157,7 +164,12 @@ extension ImportStore {
             }
         }
         do {
-            try await Self.receive(stream, sink)
+            try await withTaskCancellationHandler {
+                try await Self.receive(stream, sink, timeout: timeout)
+            } onCancel: {
+                PHAssetResourceManager.default().cancelDataRequest(request)
+                sink.finish(throwing: CancellationError())
+            }
             try file.withLock { handle in
                 try handle?.synchronize()
                 try handle?.close()
@@ -173,13 +185,22 @@ extension ImportStore {
         }
     }
 
+    /// Bounded local check used before offering an automatic suggestion. Never
+    /// downloads from iCloud. The caller owns removing the temporary folder.
+    public static func check(_ asset: PHAsset, in folder: URL,
+                             timeout: Duration = .seconds(8)) async throws -> String {
+        try await validate(resources: PHAssetResource.assetResources(for: asset),
+                           index: 0, in: folder, timeout: timeout).identifier
+    }
+
     private static func receive<T: Sendable>(_ stream: AsyncThrowingStream<T, Error>,
-                                              _ sink: AsyncThrowingStream<T, Error>.Continuation) async throws -> T {
-        let timeout = Task {
-            try await Task.sleep(for: .seconds(90))
+                                              _ sink: AsyncThrowingStream<T, Error>.Continuation,
+                                              timeout: Duration) async throws -> T {
+        let timer = Task {
+            try await Task.sleep(for: timeout)
             sink.finish(throwing: IntakeError.unavailable)
         }
-        defer { timeout.cancel() }
+        defer { timer.cancel() }
         var iterator = stream.makeAsyncIterator()
         guard let result = try await iterator.next() else { throw CancellationError() }
         try Task.checkCancellation()

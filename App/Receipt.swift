@@ -11,6 +11,8 @@ struct Receipt: View {
     let request: (Action) -> Void
     let inspect: (Int) -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var autoSheet = false
+    @State private var showAutoInvite = false
 
     var body: some View {
         ScrollView {
@@ -97,6 +99,21 @@ struct Receipt: View {
                 .frame(minHeight: 44)
                 .disabled(room.updatingPreference || room.saving)
                 .accessibilityIdentifier("receipt.preference")
+                if showAutoInvite {
+                    Divider()
+                    Button { autoSheet = true } label: {
+                        HStack(spacing: 8) {
+                            Text("下次也帮我选").font(.body.weight(.medium))
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                        }
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("打开自动出片设置。只在本机挑选，不会自动存到相册。")
+                    .accessibilityIdentifier("receipt.auto")
+                }
                 Button { dismiss() } label: {
                     Text("收好小票").font(.body.weight(.medium)).frame(maxWidth: .infinity, minHeight: 44)
                 }.buttonStyle(.plain)
@@ -108,6 +125,14 @@ struct Receipt: View {
         .foregroundStyle(Darkroom.canvas)
         .background(Darkroom.canvas)
         .preferredColorScheme(.light)
+        .sheet(isPresented: $autoSheet) {
+            AutoSheet(room: room).preferredColorScheme(.dark).roomPrivacy()
+        }
+        .task(id: room.saved) {
+            guard room.saved, !showAutoInvite, !room.autoEnabled, !room.autoInvitationSeen else { return }
+            showAutoInvite = true
+            await room.markAutoInvitationSeen()
+        }
     }
 
     private func source(_ index: Int, slot: Int) -> some View {

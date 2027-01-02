@@ -7,6 +7,10 @@ import Observation
 import Photos
 import UIKit
 
+enum AutoAccessOutcome: Equatable {
+    case enabled, limited, denied, failed
+}
+
 @MainActor @Observable
 final class Room {
     private let inbox = ImportStore()
@@ -16,6 +20,13 @@ final class Room {
     private let director = LocalDirector()
     private let renderer = DarkroomRenderer()
     let dial = Dial()
+    private(set) var autoState = AutoPrintState()
+    private(set) var autoUndo: AutoPrintCandidate?
+    private var autoTask: Task<Void, Never>?
+    private var autoStamp = UUID()
+    private var autoWrites: Task<Bool, Never>?
+    private var autoUndoTimer: Task<Void, Never>?
+    private var autoStart = false
     private var roll: ImportedRoll?
     private(set) var review: ProofReview?
     private(set) var improvedFrom: Int?
@@ -32,6 +43,7 @@ final class Room {
     func addPhotos(slot: Int? = nil) {
         guard !picker, canAdd, let roll, let draft, let edit else { return }
         if let slot, !edit.indices.indices.contains(slot) || edit.locks.contains(slot) { return }
+        cancelAutoCheck()
         focused = false
         playing = false
         importRequest = ImportRequest(scope: nil, layout: edit.layout,
@@ -159,6 +171,10 @@ final class Room {
     private var grace: UIBackgroundTaskIdentifier = .invalid
     var count: Int { roll?.pairs.count ?? 0 }
     var edit: PrintEdit? { draft?.session.current }
+    var autoEnabled: Bool { autoState.settings.isEnabled }
+    var autoScope: AutoScope? { autoState.settings.scope }
+    var autoCandidate: AutoPrintCandidate? { autoState.candidate }
+    var autoInvitationSeen: Bool { autoState.settings.invitationSeen }
     /// A completed Photos transaction is an event, independent of the draft's
     /// saved state. Undo and reopening can restore that state without a write.
     private(set) var saveNotice: UUID?
@@ -184,6 +200,7 @@ final class Room {
         dial.prepare()
         if roll != nil { refreshQueue() }
         guard !closing, !saving, !picker, !busy, !stopping else { return }
+        if atHome { refreshAutoCandidate() }
         if roll == nil {
             if atHome { refreshQueue() } else { load(landsHome: true) }
         } else if live == nil && failure == nil && !stopped {
@@ -193,6 +210,7 @@ final class Room {
 
     func background() {
         foreground = false
+        cancelAutoCheck()
         saveNotice = nil
         frameNotice = nil
         playing = false
@@ -277,6 +295,7 @@ final class Room {
 
     func openQueued(_ id: UUID) {
         guard queued.contains(id), !picker, !saving, !closing, !busy, !stopping else { return }
+        cancelAutoCheck()
         stopped = false
         atHome = false
         if roll == nil { load(preferred: id) }
@@ -285,9 +304,17 @@ final class Room {
 
     func chooseNext(_ scope: QuickScope? = nil, layout: PrintLayout = .triptych) {
         guard !picker, !closing, !saving, !pending, roll != nil || !busy else { return }
+        cancelAutoCheck()
         playing = false
         focused = false
-        importRequest = ImportRequest(scope: scope, layout: layout)
+        if scope != nil {
+            importRequest = ImportRequest(scope: scope, layout: layout, onQuickDates: { [weak self] dates in
+                guard let self else { return }
+                self.recordQuickUse(dates)
+            })
+        } else {
+            importRequest = ImportRequest(scope: scope, layout: layout)
+        }
     }
 
     func picked(_ result: Result<UUID, Error>?) {
@@ -296,14 +323,25 @@ final class Room {
         switch result {
         case .success(let id):
             if let addition = request.addition { appendNotice = (id, addition.active.pairs.count) }
+            if let auto = request.auto {
+                markAutoUsed(auto.candidate)
+                autoStart = true
+            }
+            cancelAutoCheck()
             stopped = false
             stopping = false
             stopIssue = nil
             atHome = false
             if roll == nil { load(preferred: id) }
             else { finish(switchingTo: id) }
-        case .failure(let error): notify(error)
-        case nil: break
+        case .failure(let error):
+            if let auto = request.auto, let issue = error as? PhotoIssue, case .autoStale = issue {
+                clearAutoCandidate(auto.candidate)
+            }
+            notify(error)
+            if atHome { refreshAutoCandidate() }
+        case nil:
+            if atHome { refreshAutoCandidate() }
         }
     }
 
@@ -314,13 +352,252 @@ final class Room {
             offerSettings = true
             alert = saving ? "作品还在。请在系统设置中允许 Triptych 添加照片。" : "可以从相册手选实况，或在设置中允许读取今天的照片。"
         case PhotoIssue.saving: alert = "照片没有存入，作品还在。请检查剩余空间后再试。"
+        case PhotoIssue.autoStale:
+            alert = "这组推荐已失效，已收回。可以回到首页重新寻找，或从相册手选。"
         case let intake as IntakeError: alert = intake.localizedDescription
         default: alert = "暂时读不到完整实况。请先在「照片」下载原片，再从相册选择。"
         }
     }
 
+    func enableAuto(_ scope: AutoScope) async -> AutoAccessOutcome {
+        cancelAutoCheck()
+        let status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+        guard status == .authorized || status == .limited else { return .denied }
+        let now = Date()
+        var next = autoState
+        next.settings.scope = scope
+        next.settings.enabledAt = now
+        next.candidate = nil
+        next.ignored = []
+        next = AutoPrintPlanner.prune(next, now: now, calendar: .current)
+        autoUndoTimer?.cancel()
+        autoUndoTimer = nil
+        autoUndo = nil
+        guard await commitAuto(next, failure: nil) else { return .failed }
+        if atHome { refreshAutoCandidate() }
+        return status == .limited ? .limited : .enabled
+    }
+
+    func disableAuto() async -> Bool {
+        cancelAutoCheck()
+        autoUndoTimer?.cancel()
+        autoUndoTimer = nil
+        autoUndo = nil
+        var next = autoState
+        next.settings.scope = nil
+        next.settings.enabledAt = nil
+        next.candidate = nil
+        next.ignored = []
+        next.ownOutputs = []
+        let done = await commitAuto(next, failure: nil)
+        if !done, atHome { refreshAutoCandidate() }
+        return done
+    }
+
+    func markAutoInvitationSeen() async {
+        guard !autoState.settings.invitationSeen else { return }
+        var next = autoState
+        next.settings.invitationSeen = true
+        _ = await commitAuto(next, failure: nil)
+    }
+
+    func useAutoCandidate() async {
+        guard let candidate = autoState.candidate,
+              !picker, !closing, !saving, !pending, roll != nil || !busy else { return }
+        cancelAutoCheck()
+        let settings = autoState.settings
+        let ignored = autoState.ignored
+        let excluding = Set(autoState.ownOutputs.map(\.id))
+        if ignored.contains(where: { $0.overlaps(candidate.segment) }) {
+            clearAutoCandidate(candidate)
+            alert = "这组推荐已失效，已收回。可以回到首页重新寻找，或从相册手选。"
+            refreshAutoCandidate()
+            return
+        }
+        let now = Date()
+        let calendar = Calendar.current
+        let valid = await AutoPrintFinder().isValid(candidate, settings: settings, now: now,
+                                                     calendar: calendar, ignored: ignored,
+                                                     excluding: excluding)
+        guard foreground, atHome, !picker, !closing, !saving, !pending,
+              autoState.candidate == candidate, sameBaseline(autoState.settings, settings) else { return }
+        guard valid else {
+            clearAutoCandidate(candidate)
+            alert = "这组推荐已失效，已收回。可以回到首页重新寻找，或从相册手选。"
+            refreshAutoCandidate()
+            return
+        }
+        playing = false
+        focused = false
+        importRequest = ImportRequest(scope: nil, layout: .triptych,
+                                      auto: AutoImport(candidate: candidate, settings: settings,
+                                                       ignored: ignored, excluding: excluding))
+    }
+
+    private func clearAutoCandidate(_ candidate: AutoPrintCandidate) {
+        guard autoState.candidate == candidate else { return }
+        var next = autoState
+        next.candidate = nil
+        autoUndoTimer?.cancel()
+        autoUndoTimer = nil
+        autoUndo = nil
+        autoState = next
+        scheduleAutoWrite(next, failure: "未能更新自动出片记录，请稍后重试。")
+    }
+
+    func hideAutoCandidate() async {
+        guard let candidate = autoState.candidate else { return }
+        cancelAutoCheck()
+        var next = autoState
+        next.candidate = nil
+        next.ignored.append(candidate.segment)
+        next = AutoPrintPlanner.prune(next, now: Date(), calendar: .current)
+        guard await commitAuto(next, failure: "暂时无法隐藏这组推荐，请稍后重试。") else { return }
+        autoUndo = candidate
+        autoUndoTimer?.cancel()
+        autoUndoTimer = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(8))
+            guard !Task.isCancelled else { return }
+            self?.autoUndo = nil
+            self?.autoUndoTimer = nil
+        }
+    }
+
+    func undoHideAutoCandidate() async {
+        guard let restored = autoUndo else { return }
+        autoUndoTimer?.cancel()
+        autoUndoTimer = nil
+        autoUndo = nil
+        var next = autoState
+        next.ignored.removeAll { $0 == restored.segment }
+        next.candidate = restored
+        next = AutoPrintPlanner.prune(next, now: Date(), calendar: .current)
+        _ = await commitAuto(next, failure: "暂时无法恢复推荐，请稍后重试。")
+    }
+
+    private func recordQuickUse(_ dates: [Date]) {
+        guard autoState.settings.isEnabled, !dates.isEmpty else { return }
+        var next = autoState
+        let intervals = AutoPrintPlanner.segments(from: dates, calendar: .current).map(\.interval)
+        guard !intervals.isEmpty else { return }
+        next.ignored.append(contentsOf: intervals)
+        if let candidate = next.candidate, intervals.contains(where: { $0.overlaps(candidate.segment) }) {
+            next.candidate = nil
+            autoUndoTimer?.cancel()
+            autoUndoTimer = nil
+            autoUndo = nil
+        }
+        next = AutoPrintPlanner.prune(next, now: Date(), calendar: .current)
+        scheduleAutoWrite(next, failure: "未能更新自动出片的筛选记录，请稍后重试。")
+    }
+
+    private func markAutoUsed(_ candidate: AutoPrintCandidate) {
+        autoUndoTimer?.cancel()
+        autoUndoTimer = nil
+        autoUndo = nil
+        var next = autoState
+        if next.candidate == candidate { next.candidate = nil }
+        next.ignored.append(candidate.segment)
+        next = AutoPrintPlanner.prune(next, now: Date(), calendar: .current)
+        scheduleAutoWrite(next, failure: "未能更新自动出片的筛选记录，请稍后重试。")
+    }
+
+    private func recordAutoOutput(_ id: String) async {
+        guard autoState.settings.isEnabled, !id.isEmpty else { return }
+        var next = autoState
+        next.ownOutputs.removeAll { $0.id == id }
+        next.ownOutputs.append(AutoPrintOwnedOutput(id: id, savedAt: Date()))
+        next = AutoPrintPlanner.prune(next, now: Date(), calendar: .current)
+        _ = await commitAuto(next, failure: "作品已保存，但未能更新自动出片的排除记录。")
+    }
+
+    private func sameBaseline(_ lhs: AutoPrintSettings, _ rhs: AutoPrintSettings) -> Bool {
+        lhs.scope == rhs.scope && lhs.enabledAt == rhs.enabledAt
+    }
+
+    private func refreshAutoCandidate() {
+        guard started, foreground, atHome, autoState.settings.isEnabled,
+              UIApplication.shared.isProtectedDataAvailable,
+              !picker, !closing, !saving, !pending else { return }
+        cancelAutoCheck()
+        let token = UUID()
+        autoStamp = token
+        let settings = autoState.settings
+        let existing = autoState.candidate
+        let now = Date()
+        let calendar = Calendar.current
+        autoTask = Task { [weak self] in
+            guard let self else { return }
+            let finder = AutoPrintFinder()
+            if let existing {
+                let valid = await finder.isValid(existing, settings: settings, now: now, calendar: calendar,
+                                                 ignored: self.autoState.ignored,
+                                                 excluding: Set(self.autoState.ownOutputs.map(\.id)))
+                guard !Task.isCancelled, self.autoStamp == token, self.foreground, self.atHome,
+                      self.sameBaseline(self.autoState.settings, settings) else { return }
+                if valid { return }
+                var cleared = self.autoState
+                cleared.candidate = nil
+                guard await self.commitAuto(cleared, failure: nil) else { return }
+                guard self.autoStamp == token, self.foreground, self.atHome,
+                      self.sameBaseline(self.autoState.settings, settings) else { return }
+            }
+            let pruned = AutoPrintPlanner.prune(self.autoState, now: now, calendar: calendar)
+            if pruned != self.autoState {
+                guard await self.commitAuto(pruned, failure: nil) else { return }
+                guard self.autoStamp == token,
+                      self.sameBaseline(self.autoState.settings, settings) else { return }
+            }
+            let candidate = await finder.find(settings: settings, now: now, calendar: calendar,
+                                              ignored: self.autoState.ignored,
+                                              excluding: Set(self.autoState.ownOutputs.map(\.id)))
+            guard !Task.isCancelled, self.autoStamp == token, self.foreground, self.atHome,
+                  self.sameBaseline(self.autoState.settings, settings) else { return }
+            var next = self.autoState
+            next.candidate = candidate
+            next = AutoPrintPlanner.prune(next, now: Date(), calendar: .current)
+            if next != self.autoState {
+                if await self.commitAuto(next, failure: nil), candidate != nil {
+                    self.autoUndoTimer?.cancel()
+                    self.autoUndoTimer = nil
+                    self.autoUndo = nil
+                }
+            }
+            if self.autoStamp == token { self.autoTask = nil }
+        }
+    }
+
+    private func cancelAutoCheck() {
+        autoTask?.cancel()
+        autoTask = nil
+        autoStamp = UUID()
+    }
+
+    @discardableResult
+    private func scheduleAutoWrite(_ next: AutoPrintState, failure: String? = nil) -> Task<Bool, Never> {
+        let prior = autoWrites
+        let task = Task { @MainActor () -> Bool in
+            _ = await prior?.value
+            do {
+                try await self.files.setAuto(next)
+                self.autoState = next
+                return true
+            } catch {
+                if let failure { self.alert = failure }
+                return false
+            }
+        }
+        autoWrites = task
+        return task
+    }
+
+    private func commitAuto(_ next: AutoPrintState, failure: String?) async -> Bool {
+        await scheduleAutoWrite(next, failure: failure).value
+    }
+
     func resume() {
         guard !saving, !closing, !busy, !stopping, stopIssue == nil else { return }
+        cancelAutoCheck()
         stopped = false
         atHome = false
         if draft != nil {
@@ -384,6 +661,7 @@ final class Room {
         guard stopped, !busy, !stopping, !closing, !saving else { return }
         guard stopIssue == nil || allowUnsaved else { return }
         atHome = true
+        refreshAutoCandidate()
     }
 
     func reopenStopped() {
@@ -393,6 +671,8 @@ final class Room {
 
     private func load(preferred: UUID? = nil, landsHome: Bool = false) {
         guard !busy, !saving, !closing, draft == nil else { return }
+        let automaticStart = autoStart
+        autoStart = false
         stopped = false
         stopIssue = nil
         atHome = landsHome
@@ -410,6 +690,10 @@ final class Room {
                     await light.reconcile()
                     try await files.begin()
                     preference = await files.loadPreference()
+                    let loadedAuto = await files.loadAuto()
+                    let prunedAuto = AutoPrintPlanner.prune(loadedAuto, now: Date(), calendar: .current)
+                    autoState = prunedAuto
+                    if prunedAuto != loadedAuto { try? await files.setAuto(prunedAuto) }
                     started = true
                 }
                 try Task.checkCancellation()
@@ -432,6 +716,7 @@ final class Room {
                     busy = false
                     endGrace()
                     atHome = true
+                    refreshAutoCandidate()
                     return
                 }
                 refreshQueue()
@@ -446,7 +731,8 @@ final class Room {
                 try Task.checkCancellation()
                 var initial = try PrintSession(order: Dictionary(uniqueKeysWithValues:
                     PrintLayout.allCases.map { ($0, result.indices(for: $0)) }), count: result.shots.count,
-                    lockPanels: true, initialMood: preference?.suggestion ?? .automatic)
+                    lockPanels: true,
+                    initialMood: automaticStart ? .automatic : (preference?.suggestion ?? .automatic))
                 initial.select(roll.initialLayout)
                 let stored = try await files.restore(roll.id, durations: result.shots.map(\.duration))
                 guard id == revision else { return }
@@ -476,6 +762,7 @@ final class Room {
                     atHome = true
                     refreshQueue()
                     notify(error)
+                    refreshAutoCandidate()
                 } else {
                     switch error {
                     case DirectionFailure.coolingDown: failure = "手机温度偏高，稍后可以继续选片。"
@@ -878,7 +1165,8 @@ final class Room {
             copy.pending = recipe
             do {
                 try await files.record(copy, id: roll.id)
-                try await library.save(pair)
+                let created = try await library.save(pair)
+                if let created { await recordAutoOutput(created) }
                 copy.resolveSave(alreadySaved: true)
                 if foreground { saveNotice = UUID() }
                 dial.fire(.saved)
@@ -1022,12 +1310,14 @@ final class Room {
                 case .keep, .discard:
                     atHome = true
                     refreshQueue()
+                    refreshAutoCandidate()
                 }
             } catch {
                 busy = false
                 closing = false
                 switch mode {
                 case .switchTo:
+                    autoStart = false
                     refreshQueue()
                     offerSettings = false
                     alert = "暂时无法切换。这组草稿还在，请稍后重试。"

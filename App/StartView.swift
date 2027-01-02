@@ -7,6 +7,7 @@ import SwiftUI
 struct StartView: View {
     @Bindable var room: Room
     @State private var layout: PrintLayout = .triptych
+    @State private var showingAuto = false
     @Environment(\.accessibilityReduceTransparency) private var opaque
     @Environment(\.dynamicTypeSize) private var type
 
@@ -14,14 +15,7 @@ struct StartView: View {
         GeometryReader { proxy in
             ScrollView {
                 VStack(spacing: 0) {
-                    HStack(alignment: .firstTextBaseline) {
-                        Text("Triptych").font(.system(.largeTitle, design: .serif, weight: .medium)).tracking(-1.1)
-                        Spacer()
-                        if !type.isAccessibilitySize {
-                            Text("液态暗房").font(.subheadline.weight(.medium)).foregroundStyle(Darkroom.paper.opacity(0.8))
-                        }
-                    }
-                    .padding(.horizontal, 22).padding(.vertical, 12)
+                    header
                     SampleStrip(layout: $layout)
                         .frame(height: sampleHeight(proxy.size))
                     layoutChoices
@@ -66,6 +60,8 @@ struct StartView: View {
                         .controlSize(.large)
                         .accessibilityHint("只显示实况照片，无需开放整个相册")
                         .accessibilityIdentifier("start.picker")
+                        if room.autoCandidate != nil { candidateRow }
+                        if room.autoUndo != nil { autoUndoRow }
                         quickChoices
                         if !room.queued.isEmpty { QueueMenu(room: room) }
                     }
@@ -75,12 +71,124 @@ struct StartView: View {
                 .frame(minHeight: proxy.size.height)
             }.scrollBounceBehavior(.basedOnSize)
         }
+        .sheet(isPresented: $showingAuto) {
+            AutoSheet(room: room).preferredColorScheme(.dark).roomPrivacy()
+        }
+    }
+
+    @ViewBuilder private var header: some View {
+        if type.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 2) {
+                titleLabel
+                autoButton
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 22).padding(.vertical, 8)
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    titleLabel
+                    subtitleLabel
+                    Spacer(minLength: 0)
+                    autoButton
+                }
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    titleLabel
+                    Spacer(minLength: 0)
+                    autoButton
+                }
+            }
+            .padding(.horizontal, 22).padding(.vertical, 8)
+        }
+    }
+
+    private var titleLabel: some View {
+        Text("Triptych").font(.system(.largeTitle, design: .serif, weight: .medium)).tracking(-1.1)
+    }
+
+    private var subtitleLabel: some View {
+        Text("液态暗房").font(.subheadline.weight(.medium)).foregroundStyle(Darkroom.paper.opacity(0.8))
+    }
+
+    private var autoButton: some View {
+        Button { showingAuto = true } label: {
+            HStack(spacing: 6) {
+                Text("自动出片").font(.subheadline.weight(.medium))
+                if room.autoEnabled {
+                    Circle().fill(Darkroom.amber).frame(width: 6, height: 6).accessibilityHidden(true)
+                }
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: 44)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .filmGlass()
+        .accessibilityLabel("自动出片")
+        .accessibilityValue(room.autoEnabled ? "已开启" : "未开启")
+        .accessibilityHint("设置自动挑选的范围或关闭。只在本机挑选。")
+        .accessibilityIdentifier("start.auto")
+    }
+
+    private var candidateRow: some View {
+        VStack(spacing: 6) {
+            Text("已找到一组实况")
+                .font(.caption).foregroundStyle(Darkroom.paper.opacity(0.66))
+                .accessibilityIdentifier("start.auto.found")
+            HStack(spacing: 6) {
+                Button { Task { await room.useAutoCandidate() } } label: {
+                    Label("用这组显影", systemImage: "sparkles")
+                        .font(.subheadline.weight(.medium))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.glass)
+                .foregroundStyle(Darkroom.amber)
+                .accessibilityHint("使用自动找到的最近一组实况。点后才开始显影。")
+                .accessibilityIdentifier("start.auto.use")
+                Menu {
+                    Button { showingAuto = true } label: {
+                        Label("调整自动出片", systemImage: "gearshape")
+                    }
+                    Button(role: .destructive) {
+                        Task { await room.hideAutoCandidate() }
+                    } label: {
+                        Label("不再显示这组", systemImage: "eye.slash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("这组实况的选项")
+                .accessibilityHint("调整自动出片或不再显示这组")
+                .accessibilityIdentifier("start.auto.menu")
+                .filmGlass()
+            }
+        }
+    }
+
+    private var autoUndoRow: some View {
+        HStack(spacing: 8) {
+            Text("这组已隐藏。相册里的照片都在。")
+                .font(.footnote).foregroundStyle(Darkroom.paper.opacity(0.78))
+            Button("撤销") { Task { await room.undoHideAutoCandidate() } }
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Darkroom.amber)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+                .accessibilityIdentifier("start.auto.undo")
+        }
+        .buttonStyle(.plain)
+        .multilineTextAlignment(.center)
     }
 
     private func sampleHeight(_ size: CGSize) -> CGFloat {
         let extra: CGFloat = !room.queued.isEmpty ? 112 : 0
         let stacked: CGFloat = room.stopped && extra > 0 ? 48 : 0
-        let reserved: CGFloat = (room.stopped ? 392 : 334) + extra + stacked
+        let auto: CGFloat = room.autoCandidate != nil ? 76 : 0
+        let undo: CGFloat = room.autoUndo != nil ? 44 : 0
+        let reserved: CGFloat = (room.stopped ? 392 : 334) + extra + stacked + auto + undo
         return max(210, min(size.height - reserved, size.width * 1.44))
     }
 

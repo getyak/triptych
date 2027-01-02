@@ -1317,6 +1317,7 @@ final class Room {
                 closing = false
                 switch mode {
                 case .switchTo:
+                    autoStart = false
                     refreshQueue()
                     offerSettings = false
                     alert = "暂时无法切换。这组草稿还在，请稍后重试。"

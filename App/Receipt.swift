@@ -9,6 +9,7 @@ struct Receipt: View {
     let edit: PrintEdit
     enum Action { case save, share }
     let request: (Action) -> Void
+    let inspect: (Int) -> Void
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -17,24 +18,46 @@ struct Receipt: View {
                 HStack {
                     Text("Triptych").font(Darkroom.title)
                     Spacer()
-                    Text(room.saved ? "已存入" : room.live != nil ? "已显影" : "预览")
+                    Text(room.saved ? "已存入" : room.live != nil ? "尚未保存" : "预览")
                         .font(.headline).foregroundStyle(.red)
                         .padding(6).overlay { RoundedRectangle(cornerRadius: 5).stroke(.red, lineWidth: 2) }
                         .rotationEffect(.degrees(-10))
                 }
                 Text("救片小票").font(.headline)
+                Text(room.saved ? "已在照片中，可以分享。" : room.live != nil ? "已显影，还没有保存到照片。" : "预览准备中。")
+                    .font(.footnote).foregroundStyle(.secondary)
                 Divider()
+                if !room.pending {
+                    let saved = room.saved
+                    Button { request(saved ? .share : .save) } label: {
+                        Label(saved ? "分享实况照片" : "保存实况到照片",
+                              systemImage: saved ? "square.and.arrow.up" : "square.and.arrow.down")
+                            .font(.headline).frame(maxWidth: .infinity, minHeight: 48)
+                            .foregroundStyle(.white).background(Darkroom.canvas, in: Capsule())
+                    }
+                    .disabled(room.live == nil || room.saving || room.closing)
+                    .accessibilityIdentifier(saved ? "receipt.share" : "receipt.save")
+                }
                 LabeledContent("母版", value: edit.layout.title)
                 LabeledContent("选入", value: "\(edit.indices.count) / \(room.count)")
                 LabeledContent("氛围", value: edit.mood.title)
                 if let review = room.review {
                     let prefix = room.improvedFrom.map { String($0) + " → " } ?? ""
-                    LabeledContent("成片检查", value: prefix + String(review.score) + " / 100")
-                    Text("根据封面曝光、取景、色调与细节计算。只在本机检查。")
+                    LabeledContent("封面技术检查", value: prefix + String(review.score) + " 分")
+                    Text("仅检查封面曝光、取景、色调与细节，是本地参考分，不代表审美质量。只在本机检查。")
                         .font(.footnote).foregroundStyle(.secondary)
                     if !review.dividedSlots.isEmpty {
-                        Text("第 " + review.dividedSlots.map { String($0 + 1) }.joined(separator: "、") + " 格可能已有分隔线，可换一张原片。")
+                        Text("第 " + review.dividedSlots.map { String($0 + 1) }.joined(separator: "、") + " 格可能已有分隔线，可查看后换一张原片。")
                             .font(.footnote)
+                        HStack(spacing: 8) {
+                            ForEach(review.dividedSlots, id: \.self) { slot in
+                                Button("查看第 \(slot + 1) 格") { inspect(slot) }
+                                    .font(.footnote.weight(.medium))
+                                    .padding(.horizontal, 12).frame(minHeight: 44)
+                                    .background(Darkroom.canvas.opacity(0.08), in: Capsule())
+                                    .accessibilityIdentifier("receipt.inspect.\(slot)")
+                            }
+                        }
                     }
                     if !edit.locks.isEmpty {
                         Text("已锁定第 " + edit.locks.sorted().map { String($0 + 1) }.joined(separator: "、") + " 格")
@@ -74,17 +97,6 @@ struct Receipt: View {
                 .frame(minHeight: 44)
                 .disabled(room.updatingPreference || room.saving)
                 .accessibilityIdentifier("receipt.preference")
-                if !room.pending {
-                    let saved = room.saved
-                    Button { request(saved ? .share : .save) } label: {
-                        Label(saved ? "分享实况照片" : "保存实况到照片",
-                              systemImage: saved ? "square.and.arrow.up" : "square.and.arrow.down")
-                            .font(.headline).frame(maxWidth: .infinity, minHeight: 48)
-                            .foregroundStyle(.white).background(Darkroom.canvas, in: Capsule())
-                    }
-                    .disabled(room.live == nil || room.saving || room.closing)
-                    .accessibilityIdentifier(saved ? "receipt.share" : "receipt.save")
-                }
                 Button { dismiss() } label: {
                     Text("收好小票").font(.body.weight(.medium)).frame(maxWidth: .infinity, minHeight: 44)
                 }.buttonStyle(.plain)

@@ -118,6 +118,7 @@ final class Room {
     private(set) var busy = false
     private(set) var stopping = false
     private(set) var stopped = false
+    private(set) var stopIssue: String?
     private(set) var atHome = false
     private(set) var retrying = false
     private(set) var saving = false
@@ -293,6 +294,7 @@ final class Room {
             if let addition = request.addition { appendNotice = (id, addition.active.pairs.count) }
             stopped = false
             stopping = false
+            stopIssue = nil
             atHome = false
             if roll == nil { load(preferred: id) }
             else { finish(switchingTo: id) }
@@ -314,7 +316,7 @@ final class Room {
     }
 
     func resume() {
-        guard !saving, !closing, !busy, !stopping else { return }
+        guard !saving, !closing, !busy, !stopping, stopIssue == nil else { return }
         stopped = false
         atHome = false
         if draft != nil {
@@ -346,23 +348,42 @@ final class Room {
         Task { [weak self] in
             await prior?.value
             guard let self else { return }
+            var issue: String?
             if let rollID, let draft = self.draft {
-                try? await self.files.record(draft, id: rollID)
+                do { try await self.files.record(draft, id: rollID) }
+                catch { issue = "编辑记录尚未保存。素材副本还在，请检查可用空间后重试保存。" }
             }
             guard self.stopping else { return }
             self.stopping = false
+            self.stopIssue = issue
             self.stopped = true
         }
     }
 
+    func retrySaveStopped() {
+        guard stopped, !busy, !stopping, !saving, let rollID = roll?.id, let draft else { return }
+        saving = true
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.files.record(draft, id: rollID)
+                self.stopIssue = nil
+            } catch {
+                self.stopIssue = "编辑记录尚未保存。素材副本还在，请检查可用空间后重试保存。"
+            }
+            self.saving = false
+        }
+    }
+
     func leaveStopped() {
-        guard stopped, !busy, !stopping, !closing, !saving else { return }
+        guard stopped, !busy, !stopping, !closing, !saving, stopIssue == nil else { return }
         atHome = true
     }
 
     private func load(preferred: UUID? = nil) {
         guard !busy, !saving, !closing, draft == nil else { return }
         stopped = false
+        stopIssue = nil
         atHome = false
         let id = UUID()
         revision = id

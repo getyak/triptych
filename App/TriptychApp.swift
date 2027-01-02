@@ -81,15 +81,26 @@ struct DarkroomView: View {
                 ProgressView()
                 Text("释放本轮解码与写入资源。").font(.footnote).foregroundStyle(Darkroom.paper.opacity(0.7))
             } else if room.stopped {
-                Text("已停止显影").font(.title2.weight(.medium))
-                Text("素材已保留。只在本机处理，原片不变；继续时会重做当前步骤。")
-                    .font(.callout).multilineTextAlignment(.center)
-                    .foregroundStyle(Darkroom.paper.opacity(0.8))
-                Button("继续显影") { room.resume() }.buttonStyle(.glassProminent)
-                    .foregroundStyle(.black)
-                    .accessibilityIdentifier("processing.resume")
-                Button("返回首页") { room.leaveStopped() }.frame(minHeight: 44)
-                    .accessibilityIdentifier("processing.home")
+                if let issue = room.stopIssue {
+                    Text("编辑记录尚未保存").font(.title2.weight(.medium))
+                    Text(issue).font(.callout).multilineTextAlignment(.center)
+                        .foregroundStyle(Darkroom.paper.opacity(0.8))
+                    if room.saving { ProgressView() }
+                    Button("重试保存") { room.retrySaveStopped() }.buttonStyle(.glassProminent)
+                        .foregroundStyle(.black)
+                        .disabled(room.saving)
+                        .accessibilityIdentifier("processing.retry-save")
+                } else {
+                    Text("已停止显影").font(.title2.weight(.medium))
+                    Text("素材已保留。只在本机处理，原片不变；继续时会重做当前步骤。")
+                        .font(.callout).multilineTextAlignment(.center)
+                        .foregroundStyle(Darkroom.paper.opacity(0.8))
+                    Button("继续显影") { room.resume() }.buttonStyle(.glassProminent)
+                        .foregroundStyle(.black)
+                        .accessibilityIdentifier("processing.resume")
+                    Button("返回首页") { room.leaveStopped() }.frame(minHeight: 44)
+                        .accessibilityIdentifier("processing.home")
+                }
             } else if let failure = room.failure {
                 Text(failure).multilineTextAlignment(.center)
                 Button("重新显影") { room.resume() }.buttonStyle(.glassProminent)
@@ -111,7 +122,9 @@ struct DarkroomView: View {
                     Text("\(room.progress)%").font(Darkroom.metadata)
                 } else { ProgressView() }
                 if !room.closing {
-                    Button("停止显影") { room.stop() }.frame(minHeight: 44)
+                    Button("停止显影") { room.stop() }
+                        .buttonStyle(.glass)
+                        .frame(minHeight: 44)
                         .accessibilityIdentifier("processing.stop")
                 }
                 Text("只在本机处理，原片不变").font(.footnote).foregroundStyle(Darkroom.paper.opacity(0.65))

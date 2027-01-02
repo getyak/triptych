@@ -44,6 +44,7 @@ struct ProofView: View {
     @Environment(\.scenePhase) private var phase
     @ScaledMetric(relativeTo: .body) private var toolbarSymbolSize: CGFloat = 17
     @State private var receipt = false
+    @State private var receiptInspect: Int?
     @State private var sharing = false
     @State private var visibleSave: UUID?
     @State private var restoreCaption: String?
@@ -138,6 +139,12 @@ struct ProofView: View {
             }
         }
         .sheet(isPresented: $receipt, onDismiss: {
+            if let slot = receiptInspect {
+                receiptInspect = nil
+                guard interactive, room.live != nil else { return }
+                panel = slot
+                return
+            }
             let action = receiptAction
             receiptAction = nil
             guard interactive, room.live != nil else { return }
@@ -147,10 +154,13 @@ struct ProofView: View {
             default: break
             }
         }) {
-            Receipt(room: room, edit: edit) { action in
+            Receipt(room: room, edit: edit, request: { action in
                 receiptAction = action
                 receipt = false
-            }
+            }, inspect: { slot in
+                receiptInspect = slot
+                receipt = false
+            })
             .roomPrivacy().presentationDetents([.large]).presentationDragIndicator(.visible)
         }
         .sheet(isPresented: Binding(get: { room.adjusting != nil }, set: { if !$0 { room.adjusting = nil } })) {
@@ -496,28 +506,41 @@ struct ProofView: View {
         .padding(.horizontal, singleRow ? 10 : 16).padding(.bottom, 10)
     }
 
-    private var stoppedPanel: some View {
-        VStack(spacing: 8) {
-            Text("已停止显影，素材已保留").font(.headline)
-            Text("只在本机处理，原片不变。继续时会重做当前步骤。")
-                .font(.footnote).multilineTextAlignment(.center)
-                .foregroundStyle(Darkroom.paper.opacity(0.78))
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    Button("继续显影") { room.resume() }.buttonStyle(.glassProminent)
-                        .foregroundStyle(.black)
-                        .accessibilityIdentifier("proof.resume")
-                    Button("返回首页") { room.leaveStopped() }.buttonStyle(.glass)
-                        .accessibilityIdentifier("proof.home")
-                }
-                VStack(spacing: 8) {
-                    Button("继续显影") { room.resume() }.buttonStyle(.glassProminent)
-                        .foregroundStyle(.black)
-                        .accessibilityIdentifier("proof.resume")
-                    Button("返回首页") { room.leaveStopped() }.buttonStyle(.glass)
-                        .accessibilityIdentifier("proof.home")
-                }
+    @ViewBuilder private var stoppedPanel: some View {
+        if let issue = room.stopIssue {
+            VStack(spacing: 8) {
+                Text("编辑记录尚未保存").font(.headline)
+                Text(issue).font(.footnote).multilineTextAlignment(.center)
+                    .foregroundStyle(Darkroom.paper.opacity(0.78))
+                if room.saving { ProgressView().controlSize(.small) }
+                Button("重试保存") { room.retrySaveStopped() }.buttonStyle(.glassProminent)
+                    .foregroundStyle(.black)
+                    .disabled(room.saving)
+                    .accessibilityIdentifier("proof.retry-save")
             }.controlSize(.large)
+        } else {
+            VStack(spacing: 8) {
+                Text("已停止显影，素材已保留").font(.headline)
+                Text("只在本机处理，原片不变。继续时会重做当前步骤。")
+                    .font(.footnote).multilineTextAlignment(.center)
+                    .foregroundStyle(Darkroom.paper.opacity(0.78))
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        Button("继续显影") { room.resume() }.buttonStyle(.glassProminent)
+                            .foregroundStyle(.black)
+                            .accessibilityIdentifier("proof.resume")
+                        Button("返回首页") { room.leaveStopped() }.buttonStyle(.glass)
+                            .accessibilityIdentifier("proof.home")
+                    }
+                    VStack(spacing: 8) {
+                        Button("继续显影") { room.resume() }.buttonStyle(.glassProminent)
+                            .foregroundStyle(.black)
+                            .accessibilityIdentifier("proof.resume")
+                        Button("返回首页") { room.leaveStopped() }.buttonStyle(.glass)
+                            .accessibilityIdentifier("proof.home")
+                    }
+                }.controlSize(.large)
+            }
         }
     }
 

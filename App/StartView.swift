@@ -23,7 +23,7 @@ struct StartView: View {
                     }
                     .padding(.horizontal, 22).padding(.vertical, 12)
                     SampleStrip(layout: $layout)
-                        .frame(height: max(210, min(proxy.size.height - 314, proxy.size.width * 1.44)))
+                        .frame(height: max(210, min(proxy.size.height - (room.stopped ? 392 : 334), proxy.size.width * 1.44)))
                     layoutChoices
                         .padding(.horizontal, 16).padding(.top, 4)
                     if room.stopped {
@@ -39,8 +39,12 @@ struct StartView: View {
                     }
                     Spacer(minLength: 12)
                     VStack(spacing: 10) {
-                        Text("手选 3–30 张实况，或一键自动挑选")
-                            .font(.subheadline).foregroundStyle(Darkroom.paper.opacity(0.86))
+                        VStack(spacing: 3) {
+                            Text("把实况照片，洗成会动的作品")
+                                .font(.subheadline.weight(.medium)).foregroundStyle(Darkroom.paper.opacity(0.92))
+                            Text("手选无需开放相册 · 自动需读取权限")
+                                .font(.caption).foregroundStyle(Darkroom.paper.opacity(0.66))
+                        }
                         Button { room.chooseNext(layout: layout) } label: {
                             Label("从相册选择", systemImage: "livephoto")
                                 .font(.headline).foregroundStyle(.black)

@@ -1,6 +1,7 @@
 import AgentHarness
 import DesignSystem
 import MediaEngine
+import Photos
 import SwiftUI
 
 struct ImportRequest: Identifiable {
@@ -63,6 +64,7 @@ private struct QuickImportView: View {
     @State private var work: Task<Void, Never>?
     @State private var message: String?
     @State private var denied = false
+    @State private var limited = false
     @State private var checked = 0
     @State private var total = 0
     @State private var current: QuickScope?
@@ -97,6 +99,8 @@ private struct QuickImportView: View {
                             .accessibilityIdentifier("quick.manual")
                         if denied, let url = URL(string: UIApplication.openSettingsURLString) {
                             Button("打开设置") { openURL(url) }
+                        } else if limited, let url = URL(string: UIApplication.openSettingsURLString) {
+                            Button("管理可访问照片") { openURL(url) }
                         }
                     } else if total > 0 {
                         ProgressView(value: Double(checked), total: Double(total)).tint(Darkroom.amber)
@@ -148,8 +152,12 @@ private struct QuickImportView: View {
             } catch PhotoIssue.denied {
                 denied = true
                 message = "没有图库读取权限。你仍然可以用系统选片器手选实况。"
-            } catch PhotoIssue.insufficient(let count) {
-                message = "能看到 \(count) 张实况。换个范围，或手选 3–30 张。"
+            } catch PhotoIssue.insufficient {
+                limited = PHPhotoLibrary.authorizationStatus(for: .readWrite) == .limited
+                let scopeName = range == .today ? "今天" : range == .favorites ? "收藏里" : "近 7 天"
+                message = limited
+                    ? "当前可访问的照片里，\(scopeName)没有可用实况。可以管理可访问照片，或手选至少 3 张实况。"
+                    : "\(scopeName)没有找到可用的实况。换个范围，或手选至少 3 张实况。"
             } catch let shortage as IntakeShortfall {
                 message = "有 \(shortage.retained.count) 张可用实况。请手选 3–30 张不同的完整实况，每张动态画面至少 1.8 秒。"
             } catch {

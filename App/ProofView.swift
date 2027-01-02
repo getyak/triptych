@@ -421,7 +421,7 @@ struct ProofView: View {
         VStack(spacing: 8) {
             if needsHint && room.live != nil && !room.saved && !room.pending && !room.playing
                 && room.queued.isEmpty && !type.isAccessibilitySize {
-                Text("轻点画面换片或锁定 · 长按播放")
+                Text("轻点一格调整取景 · 长按播放")
                     .font(.footnote.weight(.medium))
                     .printCaption().allowsHitTesting(false)
             }
@@ -441,9 +441,6 @@ struct ProofView: View {
             } else if room.busy && room.retrying {
                 Text("正在分段重试，保留原画质与声音设置")
                     .font(.callout).multilineTextAlignment(.center)
-            }
-            if !room.pending && room.failure == nil {
-                remixTools
             }
             if singleRow {
                 HStack(spacing: 8) {
@@ -513,33 +510,12 @@ struct ProofView: View {
         }
     }
 
-    @ViewBuilder private var remixTools: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) { remixActions }
-            VStack(spacing: 4) { remixActions }
-        }
-        .buttonStyle(.plain).font(.subheadline.weight(.medium))
-        .disabled(!interactive || room.busy || room.planning || room.recordingPin)
-    }
-
-    @ViewBuilder private var remixActions: some View {
+    private var remixTitle: String {
         let locked = edit.locks.count
-        Button { room.remix() } label: {
-            HStack(spacing: 6) {
-                Image(systemName: locked > 0 ? "lock.fill" : "shuffle")
-                Text(room.comparing ? "正在评片" : locked > 0 ? "锁 \(locked) 格 · 重搭" :
-                        edit.layout == .best ? "换一张" : room.count == edit.indices.count ? "换顺序" : "换一组")
-            }
-            .padding(.horizontal, 15).frame(minHeight: 44).filmGlass()
-        }
-        .accessibilityIdentifier("proof.remix")
-        .accessibilityHint("保留锁定的画面，重新搭配其他照片，可撤销")
-        Button { room.addPhotos() } label: {
-            Label(room.count < 30 ? "加照片" : "已满 30 张", systemImage: "plus")
-                .padding(.horizontal, 14).frame(minHeight: 44).filmGlass()
-        }
-        .disabled(!room.canAdd).accessibilityIdentifier("proof.add")
-        .accessibilityHint("在副本中增加照片，原草稿会保留")
+        if room.comparing { return "正在评片" }
+        if locked > 0 { return "锁 \(locked) 格 · 重搭" }
+        if edit.layout == .best { return "换一张" }
+        return room.count == edit.indices.count ? "换顺序" : "换一组"
     }
 
     private var editingTools: some View {
@@ -572,24 +548,38 @@ struct ProofView: View {
     private func adjustments(compact: Bool = false) -> some View {
         HStack(spacing: 0) {
             Menu {
-                ForEach(edit.indices.indices, id: \.self) { i in
-                    Button("调整第 \(i + 1) 格") { selectPanel(i) }
-                }
-                Button("智能优化搭配", systemImage: "wand.and.stars") { room.remix(onlyIfBetter: true) }
-                    .disabled(room.busy || edit.locks.count == edit.indices.count)
-                if edit.layout == .triptych, let options = room.direction?.triptychOptions.filter({ edit.accepts($0) }),
-                   options.contains(where: { $0 != edit.indices }) {
-                    Section("整套换片，可撤销") {
+                Section("换片") {
+                    Button { room.remix() } label: {
+                        Label(remixTitle, systemImage: edit.locks.isEmpty ? "shuffle" : "lock.fill")
+                    }
+                    .disabled(!interactive || room.busy || room.planning || room.recordingPin)
+                    .accessibilityIdentifier("proof.remix")
+                    .accessibilityHint("保留锁定的画面，重新搭配其他照片，可撤销")
+                    Button { room.addPhotos() } label: {
+                        Label(room.count < 30 ? "加照片" : "已满 30 张", systemImage: "plus")
+                    }
+                    .disabled(!room.canAdd)
+                    .accessibilityIdentifier("proof.add")
+                    .accessibilityHint("在副本中增加照片，原草稿会保留")
+                    if edit.layout == .triptych, let options = room.direction?.triptychOptions.filter({ edit.accepts($0) }),
+                       options.contains(where: { $0 != edit.indices }) {
                         ForEach(options.indices, id: \.self) { i in
                             let indices = options[i]
                             Button {
                                 room.change { $0.arrange(indices) }
                             } label: {
-                                let title = "第 \(i + 1) 套 · " + indices.map { String($0 + 1) }.joined(separator: " / ")
+                                let title = "整套 " + indices.map { String($0 + 1) }.joined(separator: " / ")
                                 if edit.indices == indices { Label(title, systemImage: "checkmark") }
                                 else { Text(title) }
                             }
                         }
+                    }
+                    Button("尝试优化搭配", systemImage: "wand.and.stars") { room.remix(onlyIfBetter: true) }
+                        .disabled(room.busy || edit.locks.count == edit.indices.count)
+                }
+                Section("调整") {
+                    ForEach(edit.indices.indices, id: \.self) { i in
+                        Button("调整第 \(i + 1) 格") { selectPanel(i) }
                     }
                 }
             } label: {

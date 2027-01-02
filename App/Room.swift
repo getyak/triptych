@@ -92,6 +92,7 @@ final class Room {
     private var foreground = false
     private var revision = UUID()
     private var work: Task<Void, Never>?
+    private var stopTask: Task<Void, Never>?
     private struct LastPrint {
         let folder: URL
         let pair: LivePair
@@ -183,8 +184,11 @@ final class Room {
         dial.prepare()
         if roll != nil { refreshQueue() }
         guard !closing, !saving, !picker, !busy, !stopping else { return }
-        if roll == nil { load() }
-        else if live == nil && failure == nil && !stopped { resume() }
+        if roll == nil {
+            if atHome { refreshQueue() } else { load(landsHome: true) }
+        } else if live == nil && failure == nil && !stopped {
+            resume()
+        }
     }
 
     func background() {
@@ -322,7 +326,7 @@ final class Room {
         if draft != nil {
             if foreground { light.start() }
             develop()
-        } else { load() }
+        } else { load(landsHome: roll == nil) }
     }
 
     /// Stop the active develop pass without discarding the imported roll or
@@ -345,9 +349,9 @@ final class Room {
         measurements.finish(complete: false)
         #endif
         let rollID = roll?.id
-        Task { [weak self] in
+        stopTask = Task { [weak self] in
             await prior?.value
-            guard let self else { return }
+            guard let self, self.stopping else { return }
             var issue: String?
             if let rollID, let draft = self.draft {
                 do { try await self.files.record(draft, id: rollID) }
@@ -357,6 +361,7 @@ final class Room {
             self.stopping = false
             self.stopIssue = issue
             self.stopped = true
+            self.stopTask = nil
         }
     }
 
@@ -386,11 +391,11 @@ final class Room {
         atHome = false
     }
 
-    private func load(preferred: UUID? = nil) {
+    private func load(preferred: UUID? = nil, landsHome: Bool = false) {
         guard !busy, !saving, !closing, draft == nil else { return }
         stopped = false
         stopIssue = nil
-        atHome = false
+        atHome = landsHome
         let id = UUID()
         revision = id
         busy = true
@@ -409,9 +414,12 @@ final class Room {
                 }
                 try Task.checkCancellation()
                 if roll == nil {
+                    // Cold launch always lands on the home screen. A draft is
+                    // resumed only when the user picks it, so yesterday's roll
+                    // never silently replaces today's photos.
                     let next: ImportedRoll?
                     if let preferred { next = try await inbox.claim(id: preferred) }
-                    else { next = try await inbox.claim() }
+                    else { next = nil }
                     guard id == revision else {
                         if let next { try? await inbox.release(next, discard: false) }
                         return
@@ -420,8 +428,10 @@ final class Room {
                     roll = next
                 }
                 guard let roll else {
+                    refreshQueue()
                     busy = false
                     endGrace()
+                    atHome = true
                     return
                 }
                 refreshQueue()
@@ -463,6 +473,7 @@ final class Room {
                 #endif
                 light.end(.failed)
                 if roll == nil {
+                    atHome = true
                     refreshQueue()
                     notify(error)
                 } else {
@@ -911,16 +922,38 @@ final class Room {
         return bitmap.makeImage()
     }
 
-    func finish(switchingTo next: UUID? = nil) {
+    private enum Finish {
+        case discard
+        case keep
+        case switchTo(UUID)
+    }
+
+    func finish() { finish(.discard) }
+
+    func returnHomeKeepingDraft() { finish(.keep) }
+
+    func finish(switchingTo next: UUID) { finish(.switchTo(next)) }
+
+    private func finish(_ mode: Finish) {
         guard !saving, !closing, let roll else { return }
         closing = true
+        let pendingStop = stopTask
+        stopTask = nil
+        stopping = false
+        stopped = false
+        stopIssue = nil
         if let original = unconfirmedOrigin {
             draft = original
             unconfirmedOrigin = nil
             previewRecipe = nil
         }
+        let keepsRoll: Bool
+        switch mode {
+        case .discard: keepsRoll = false
+        case .keep, .switchTo: keepsRoll = true
+        }
         let match = previewSaved
-        let image = next != nil && match != nil ? preview : nil
+        let image = keepsRoll && match != nil ? preview : nil
         let mood = match != nil ? edit?.mood : nil
         dial.cancelPending()
         saveNotice = nil
@@ -936,19 +969,25 @@ final class Room {
         work?.cancel()
         Task {
             await work?.value
+            await pendingStop?.value
             do {
                 let replacement: ImportedRoll?
                 let thumbnail = await Self.queueThumbnail(image)
-                if let next {
+                switch mode {
+                case .switchTo(let next):
                     if let draft { try await files.record(draft, id: roll.id) }
                     replacement = try await inbox.switchRoll(from: roll, to: next)
-                } else {
+                case .keep:
+                    if let draft { try await files.record(draft, id: roll.id) }
+                    try await inbox.release(roll, discard: false)
+                    replacement = nil
+                case .discard:
                     try await inbox.release(roll, discard: true)
                     replacement = nil
                 }
                 await renderer.clearPreview()
                 await director.clearFocusCache()
-                if next == nil { await files.forget(roll.id) }
+                if !keepsRoll { await files.forget(roll.id) }
                 queued = []
                 live = nil
                 preview = nil
@@ -965,28 +1004,37 @@ final class Room {
                 improvedFrom = nil
                 draft = nil
                 recentRolls.removeAll { $0.id == roll.id || $0.id == replacement?.id }
-                if replacement != nil {
+                if keepsRoll {
                     recentRolls.insert(RecentRoll(id: roll.id, count: roll.pairs.count,
                                                   wasSaved: match, mood: mood, thumbnail: thumbnail), at: 0)
                     if recentRolls.count > 12 { recentRolls.removeLast() }
                 }
-                previousRoll = replacement == nil ? nil : roll.id
+                previousRoll = keepsRoll ? roll.id : nil
                 self.roll = replacement
                 focused = false
                 adjusting = nil
                 failure = nil
                 busy = false
                 closing = false
-                if foreground { load() }
+                switch mode {
+                case .switchTo:
+                    if foreground { load() } else { atHome = false }
+                case .keep, .discard:
+                    atHome = true
+                    refreshQueue()
+                }
             } catch {
                 busy = false
                 closing = false
-                if next != nil {
+                switch mode {
+                case .switchTo:
                     refreshQueue()
                     offerSettings = false
                     alert = "暂时无法切换。这组草稿还在，请稍后重试。"
                     if foreground, live == nil, failure == nil { resume() }
-                } else {
+                case .keep:
+                    failure = "暂时无法回到首页。这组草稿还在，请稍后重试。"
+                case .discard:
                     failure = "未能更新本地草稿，请解锁并重试。"
                 }
             }

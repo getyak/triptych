@@ -23,7 +23,7 @@ struct StartView: View {
                     }
                     .padding(.horizontal, 22).padding(.vertical, 12)
                     SampleStrip(layout: $layout)
-                        .frame(height: max(210, min(proxy.size.height - (room.stopped ? 392 : 334), proxy.size.width * 1.44)))
+                        .frame(height: sampleHeight(proxy.size))
                     layoutChoices
                         .padding(.horizontal, 16).padding(.top, 4)
                     if room.stopped {
@@ -75,6 +75,13 @@ struct StartView: View {
                 .frame(minHeight: proxy.size.height)
             }.scrollBounceBehavior(.basedOnSize)
         }
+    }
+
+    private func sampleHeight(_ size: CGSize) -> CGFloat {
+        let extra: CGFloat = !room.queued.isEmpty ? 112 : 0
+        let stacked: CGFloat = room.stopped && extra > 0 ? 48 : 0
+        let reserved: CGFloat = (room.stopped ? 392 : 334) + extra + stacked
+        return max(210, min(size.height - reserved, size.width * 1.44))
     }
 
     private var layoutChoices: some View {

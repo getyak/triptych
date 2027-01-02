@@ -61,6 +61,7 @@ struct DarkroomView: View {
             if !room.pending {
                 Button("保留草稿，另选实况") { room.chooseNext() }
                 Button("保留草稿，用今天的实况") { room.chooseNext(.today) }
+                Button("保留草稿，回到首页") { room.returnHomeKeepingDraft() }
             }
             Button("移除本地草稿", role: .destructive) { room.finish() }
             Button("继续编辑", role: .cancel) {}
@@ -68,7 +69,7 @@ struct DarkroomView: View {
             if room.pending {
                 Text("移除后将丢失本地调整和待确认的保存记录。相册里的照片不受影响。")
             } else {
-                Text("另选实况会保留这组和所有调整。移除草稿会丢失未保存的调整，不影响相册。")
+                Text("另选或回到首页都会保留这组和所有调整。移除草稿会丢失未保存的调整，不影响相册。")
             }
         }
     }

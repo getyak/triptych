@@ -271,7 +271,7 @@ struct ProofView: View {
                 HStack(spacing: spacing) {
                     Button { ending = true } label: { Image(systemName: "xmark").target() }
                         .accessibilityLabel("管理这组显影")
-                        .accessibilityHint(room.pending ? "移除本地草稿或继续编辑" : "保留草稿另选实况，或移除本地草稿")
+                        .accessibilityHint(room.pending ? "移除本地草稿或继续编辑" : "保留草稿另选实况、回到首页，或移除本地草稿")
                         .disabled(room.saving || room.closing)
                     if room.live != nil {
                         Button {
@@ -667,7 +667,7 @@ struct ProofView: View {
                     }
                     .disabled(!room.canAdd)
                     .accessibilityIdentifier("proof.add")
-                    .accessibilityHint("在副本中增加照片，原草稿会保留")
+                    .accessibilityHint("新照片加入当前底片一起分析，原草稿会保留")
                     if edit.layout == .triptych, let options = room.direction?.triptychOptions.filter({ edit.accepts($0) }),
                        options.contains(where: { $0 != edit.indices }) {
                         Menu {
@@ -688,6 +688,32 @@ struct ProofView: View {
                     Button("检查更优搭配", systemImage: "wand.and.stars") { room.remix(onlyIfBetter: true) }
                         .disabled(room.busy || edit.locks.count == edit.indices.count)
                         .accessibilityHint("比较其他组合，只有技术检查更高才替换原版")
+                }
+                Section("换一组照片") {
+                    Button { room.chooseNext(.today, layout: edit.layout) } label: {
+                        Label("只用今天的实况", systemImage: "sun.max")
+                    }
+                    .disabled(!interactive || room.busy || room.planning || room.recordingPin)
+                    .accessibilityIdentifier("proof.scope.today")
+                    .accessibilityHint("新建一组，只分析今天拍摄的实况，当前草稿会保留")
+                    Button { room.chooseNext(.week, layout: edit.layout) } label: {
+                        Label("近 7 天的实况", systemImage: "calendar")
+                    }
+                    .disabled(!interactive || room.busy || room.planning || room.recordingPin)
+                    .accessibilityIdentifier("proof.scope.week")
+                    .accessibilityHint("新建一组，只分析近 7 天拍摄的实况，当前草稿会保留")
+                    Button { room.chooseNext(.favorites, layout: edit.layout) } label: {
+                        Label("收藏里的实况", systemImage: "heart")
+                    }
+                    .disabled(!interactive || room.busy || room.planning || room.recordingPin)
+                    .accessibilityIdentifier("proof.scope.favorites")
+                    .accessibilityHint("新建一组，只分析已收藏的实况，当前草稿会保留")
+                    Button { room.chooseNext(layout: edit.layout) } label: {
+                        Label("从相册另选一组", systemImage: "photo.on.rectangle")
+                    }
+                    .disabled(!interactive || room.busy || room.planning || room.recordingPin)
+                    .accessibilityIdentifier("proof.scope.picker")
+                    .accessibilityHint("用系统选片器另选实况新建一组，当前草稿会保留")
                 }
                 Section("调整") {
                     Menu {

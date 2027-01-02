@@ -77,7 +77,14 @@ extension ImportStore {
     }
 
     private func stage(_ photo: PHLivePhoto, index: Int, in folder: URL) async throws -> IntakeFrame {
-        let resources = PHAssetResource.assetResources(for: photo)
+        try await Self.validate(resources: PHAssetResource.assetResources(for: photo),
+                                index: index, in: folder)
+    }
+
+    /// Copy and verify one current Live pair into a caller-owned folder. Shared by
+    /// normal intake and the automatic suggestion's bounded material check.
+    fileprivate static func validate(resources: [PHAssetResource], index: Int,
+                                     in folder: URL) async throws -> IntakeFrame {
         let edited = resources.contains { [.fullSizePhoto, .fullSizePairedVideo].contains($0.type) }
         // A lone edited resource must not silently bring back an older image or sound.
         guard let still = resources.first(where: { $0.type == (edited ? .fullSizePhoto : .photo) }),
@@ -96,7 +103,7 @@ extension ImportStore {
         try await copy(still, to: imageURL)
         try await copy(movie, to: movieURL)
         try Task.checkCancellation()
-        let identifier = try Self.photoIdentifier(imageURL)
+        let identifier = try photoIdentifier(imageURL)
         let position = index + 1
         let asset = AVURLAsset(url: movieURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         guard let track = try? await asset.loadTracks(withMediaType: .video).first,
@@ -136,7 +143,7 @@ extension ImportStore {
 
     /// A serial PhotoKit callback streams a single chunk at a time into the file.
     /// Closing under the same lock fences late callbacks after timeout/cancel.
-    private func copy(_ resource: PHAssetResource, to url: URL) async throws {
+    private static func copy(_ resource: PHAssetResource, to url: URL) async throws {
         try Task.checkCancellation()
         guard FileManager.default.createFile(atPath: url.path, contents: nil,
                                              attributes: [.protectionKey: FileProtectionType.complete])
@@ -157,7 +164,12 @@ extension ImportStore {
             }
         }
         do {
-            try await Self.receive(stream, sink)
+            try await withTaskCancellationHandler {
+                try await Self.receive(stream, sink)
+            } onCancel: {
+                PHAssetResourceManager.default().cancelDataRequest(request)
+                sink.finish(throwing: CancellationError())
+            }
             try file.withLock { handle in
                 try handle?.synchronize()
                 try handle?.close()
@@ -171,6 +183,13 @@ extension ImportStore {
             }
             throw error
         }
+    }
+
+    /// Bounded local check used before offering an automatic suggestion. Never
+    /// downloads from iCloud. The caller owns removing the temporary folder.
+    public static func check(_ asset: PHAsset, in folder: URL) async throws -> String {
+        try await validate(resources: PHAssetResource.assetResources(for: asset),
+                           index: 0, in: folder).identifier
     }
 
     private static func receive<T: Sendable>(_ stream: AsyncThrowingStream<T, Error>,

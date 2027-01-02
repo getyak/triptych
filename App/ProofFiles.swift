@@ -30,6 +30,22 @@ actor ProofFiles {
 
     private var preference: URL { directory.appending(path: "mood.json") }
 
+    private var autoState: URL { directory.appending(path: "auto.json") }
+
+    /// Settings and the frozen suggestion live beside local preferences, not in
+    /// Photos or the draft queue. Callers prune stale records against the date.
+    func loadAuto() -> AutoPrintState {
+        guard let data = try? Data(contentsOf: autoState), data.count <= 1_048_576,
+              let state = try? JSONDecoder().decode(AutoPrintState.self, from: data)
+        else { return AutoPrintState() }
+        return state
+    }
+
+    func setAuto(_ state: AutoPrintState) throws {
+        _ = try root()
+        try JSONEncoder().encode(state).write(to: autoState, options: [.atomic, .completeFileProtection])
+    }
+
     func loadPreference() -> MoodPreference? {
         guard let data = try? Data(contentsOf: preference) else { return nil }
         return try? JSONDecoder().decode(MoodPreference.self, from: data)

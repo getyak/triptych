@@ -2,10 +2,16 @@ import AgentHarness
 import Foundation
 import MediaEngine
 import Photos
+import Synchronization
 import UIKit
 
 enum PhotoIssue: Error {
     case denied, loading, invalid, saving, insufficient(Int)
+}
+
+struct QuickImportOutcome: Sendable {
+    let report: IntakeReport
+    let capturedAt: [Date]
 }
 
 actor PhotoLibrary {
@@ -140,7 +146,7 @@ actor PhotoLibrary {
     /// Each quick import owns a separate PhotoLibrary actor for the request.
     /// Freeze the range before permission UI and never broaden it on failure.
     func quickImport(_ scope: QuickScope, layout: PrintLayout,
-                     progress: @escaping @MainActor @Sendable (Int, Int) -> Void) async throws -> IntakeReport {
+                     progress: @escaping @MainActor @Sendable (Int, Int) -> Void) async throws -> QuickImportOutcome {
         let interval = scope.interval(at: Date(), calendar: .current)
         var filters = [NSPredicate(format: "(mediaSubtypes & %d) != 0", PHAssetMediaSubtype.photoLive.rawValue)]
         if scope == .favorites {
@@ -162,25 +168,57 @@ actor PhotoLibrary {
         try Task.checkCancellation()
         let count = chosen.count
         guard Journey.size.contains(count) else { throw PhotoIssue.insufficient(count) }
+        let capturedAt = chosen.compactMap(\.creationDate)
+        await progress(0, count)
+        let report = try await ImportStore().enqueue(count: count, layout: layout, progress: { progress($0, count) }) {
+            [self] index in
+            do { return try await loadCandidate(index, from: chosen) }
+            catch PhotoIssue.denied { throw PhotoIssue.denied }
+            catch is PhotoIssue { throw IntakeError.unavailable }
+        }
+        return QuickImportOutcome(report: report, capturedAt: capturedAt)
+    }
+
+    /// One-tap intake for a frozen automatic suggestion. It reuses the normal
+    /// validation and skip rules, so stale items cannot be reported as success.
+    func importAuto(_ candidate: AutoPrintCandidate, layout: PrintLayout,
+                    progress: @escaping @MainActor @Sendable (Int, Int) -> Void) async throws -> IntakeReport {
+        try Task.checkCancellation()
+        let permission = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+        try Task.checkCancellation()
+        guard permission == .authorized || permission == .limited else { throw PhotoIssue.denied }
+        let ids = candidate.moments.map(\.id)
+        let fetched = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
+        var byID: [String: PHAsset] = [:]
+        fetched.enumerateObjects { asset, _, _ in byID[asset.localIdentifier] = asset }
+        let chosen = ids.compactMap { byID[$0] }.filter {
+            $0.mediaSubtypes.contains(.photoLive) && !$0.isHidden
+        }
+        let count = chosen.count
+        guard Journey.size.contains(count) else { throw PhotoIssue.insufficient(count) }
         await progress(0, count)
         return try await ImportStore().enqueue(count: count, layout: layout, progress: { progress($0, count) }) {
             [self] index in
-            do { return try await loadCandidate(index, from: chosen) }
+            do { return try await self.loadCandidate(index, from: chosen) }
             catch PhotoIssue.denied { throw PhotoIssue.denied }
             catch is PhotoIssue { throw IntakeError.unavailable }
         }
     }
 
     /// No album lookup and no request for read access on this path.
-    func save(_ pair: LivePair) async throws {
+    @discardableResult
+    func save(_ pair: LivePair) async throws -> String? {
         guard await PHPhotoLibrary.requestAuthorization(for: .addOnly) == .authorized else { throw PhotoIssue.denied }
         try Task.checkCancellation()
+        let created = Mutex<String?>(nil)
         do {
             try await PHPhotoLibrary.shared().performChanges {
                 let creation = PHAssetCreationRequest.forAsset()
                 creation.addResource(with: .photo, fileURL: pair.still, options: nil)
                 creation.addResource(with: .pairedVideo, fileURL: pair.movie, options: nil)
+                created.withLock { $0 = creation.placeholderForCreatedAsset?.localIdentifier }
             }
+            return created.withLock { $0 }
         } catch {
             throw PhotoIssue.saving
         }

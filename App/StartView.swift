@@ -23,13 +23,39 @@ struct StartView: View {
                     }
                     .padding(.horizontal, 22).padding(.vertical, 12)
                     SampleStrip(layout: $layout)
-                        .frame(height: max(210, min(proxy.size.height - 314, proxy.size.width * 1.44)))
+                        .frame(height: max(210, min(proxy.size.height - (room.stopped ? 392 : 334), proxy.size.width * 1.44)))
                     layoutChoices
                         .padding(.horizontal, 16).padding(.top, 4)
+                    if room.stopped {
+                        VStack(spacing: 4) {
+                            Button {
+                                if room.stopIssue == nil { room.resume() } else { room.reopenStopped() }
+                            } label: {
+                                Label(room.stopIssue == nil ? "继续显影上一组" : "继续处理未保存的编辑",
+                                      systemImage: room.stopIssue == nil ? "play.fill" : "exclamationmark.triangle.fill")
+                                    .font(.subheadline.weight(.medium))
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                            }
+                            .buttonStyle(.glass)
+                            .accessibilityIdentifier("start.resume")
+                            .accessibilityHint(room.stopIssue == nil ? "素材已保留，继续会重做当前步骤" : "编辑记录尚未保存，请回来重试保存")
+                            if room.stopIssue != nil {
+                                Text("部分编辑尚未保存，关闭 App 或系统回收后可能丢失")
+                                    .font(.caption).foregroundStyle(Darkroom.amber)
+                                    .multilineTextAlignment(.center)
+                                    .accessibilityIdentifier("start.unsaved")
+                            }
+                        }
+                        .padding(.horizontal, 20).padding(.top, 8)
+                    }
                     Spacer(minLength: 12)
                     VStack(spacing: 10) {
-                        Text("手选 3–30 张实况，或一键自动挑选")
-                            .font(.subheadline).foregroundStyle(Darkroom.paper.opacity(0.86))
+                        VStack(spacing: 3) {
+                            Text("把实况照片，洗成会动的作品")
+                                .font(.subheadline.weight(.medium)).foregroundStyle(Darkroom.paper.opacity(0.92))
+                            Text("手选无需开放相册 · 自动需读取权限")
+                                .font(.caption).foregroundStyle(Darkroom.paper.opacity(0.66))
+                        }
                         Button { room.chooseNext(layout: layout) } label: {
                             Label("从相册选择", systemImage: "livephoto")
                                 .font(.headline).foregroundStyle(.black)

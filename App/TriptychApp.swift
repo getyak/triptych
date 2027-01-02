@@ -22,10 +22,12 @@ struct DarkroomView: View {
     var body: some View {
         ZStack {
             Darkroom.canvas.ignoresSafeArea()
-            if let edit = room.edit, room.preview != nil {
+            if room.atHome {
+                StartView(room: room)
+            } else if let edit = room.edit, room.preview != nil {
                 ProofView(room: room, edit: edit, ending: $ending)
                     .transition(.opacity)
-            } else if room.busy || room.failure != nil || room.closing {
+            } else if room.busy || room.failure != nil || room.closing || room.stopping || room.stopped {
                 processing
             } else {
                 StartView(room: room)
@@ -74,9 +76,41 @@ struct DarkroomView: View {
     private var processing: some View {
         VStack(spacing: 20) {
             PrintMark().frame(width: 42, height: 64).foregroundStyle(Darkroom.amber)
-            if let failure = room.failure {
+            if room.stopping {
+                Text("正在停止…").font(.title2.weight(.medium))
+                ProgressView()
+                Text("释放本轮解码与写入资源。").font(.footnote).foregroundStyle(Darkroom.paper.opacity(0.7))
+            } else if room.stopped {
+                if let issue = room.stopIssue {
+                    Text("编辑记录尚未保存").font(.title2.weight(.medium))
+                    Text(issue).font(.callout).multilineTextAlignment(.center)
+                        .foregroundStyle(Darkroom.paper.opacity(0.8))
+                    Text("暂离后编辑仍在内存中，请尽快回来重试；关闭 App 会丢失未保存的编辑。")
+                        .font(.footnote).multilineTextAlignment(.center)
+                        .foregroundStyle(Darkroom.paper.opacity(0.7))
+                    if room.saving { ProgressView() }
+                    Button("重试保存") { room.retrySaveStopped() }.buttonStyle(.glassProminent)
+                        .foregroundStyle(.black)
+                        .disabled(room.saving)
+                        .accessibilityIdentifier("processing.retry-save")
+                    Button("暂离首页") { room.leaveStopped(allowUnsaved: true) }.frame(minHeight: 44)
+                        .disabled(room.saving)
+                        .accessibilityIdentifier("processing.leave-unsaved")
+                } else {
+                    Text("已停止显影").font(.title2.weight(.medium))
+                    Text("素材已保留。只在本机处理，原片不变；继续时会重做当前步骤。")
+                        .font(.callout).multilineTextAlignment(.center)
+                        .foregroundStyle(Darkroom.paper.opacity(0.8))
+                    Button("继续显影") { room.resume() }.buttonStyle(.glassProminent)
+                        .foregroundStyle(.black)
+                        .accessibilityIdentifier("processing.resume")
+                    Button("返回首页") { room.leaveStopped() }.frame(minHeight: 44)
+                        .accessibilityIdentifier("processing.home")
+                }
+            } else if let failure = room.failure {
                 Text(failure).multilineTextAlignment(.center)
                 Button("重新显影") { room.resume() }.buttonStyle(.glassProminent)
+                    .foregroundStyle(.black)
                 if !room.pending, let undo = room.draft?.session.undoKind {
                     Button(undo.title) { room.undo() }
                         .frame(minHeight: 44)
@@ -93,6 +127,13 @@ struct DarkroomView: View {
                     ProgressView(value: Double(room.progress), total: 100).frame(maxWidth: 200)
                     Text("\(room.progress)%").font(Darkroom.metadata)
                 } else { ProgressView() }
+                if !room.closing {
+                    Button("停止显影") { room.stop() }
+                        .buttonStyle(.glass)
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("processing.stop")
+                }
+                Text("只在本机处理，原片不变").font(.footnote).foregroundStyle(Darkroom.paper.opacity(0.65))
             }
         }.padding(32)
     }

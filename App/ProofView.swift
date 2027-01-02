@@ -199,6 +199,12 @@ struct ProofView: View {
                     EdgeLight(image: image).ignoresSafeArea()
                 }
                 artwork.ignoresSafeArea()
+                if controls {
+                    VStack {
+                        toolbar(compact: false)
+                        Spacer()
+                    }
+                }
             }
         }
     }
